@@ -1,0 +1,98 @@
+{
+  "cpp": {
+    "revision": 98624,
+    "digest": "d177d1bb8782e43c3bdda897f83843fb482397b033edf98ddd81c143ea65e2b1",
+    "sections": [
+      {
+        "title": "Grading system / Formula",
+        "anchor": "Formula"
+      }
+    ]
+  },
+  "calculus": {
+    "revision": 97611,
+    "digest": "34d693358be04223b6670620c03d9708450a7dc43c377300a29b639dea731e23",
+    "sections": [
+      {
+        "title": "Grading system",
+        "anchor": "Grading_system"
+      }
+    ]
+  },
+  "linear": {
+    "revision": 98680,
+    "digest": "66d633c1cfbc8f6da851cb3b29d6cd0c75ebcb66c15e8480bd0a08e4ac85ee67",
+    "sections": [
+      {
+        "title": "Grading system",
+        "anchor": "Grading_system"
+      }
+    ]
+  },
+  "english": {
+    "revision": 97925,
+    "digest": "215938907c7731ce90742a3bf9a11706f395fcb93f7d4c3e3c2d2d6806368e6b",
+    "sections": [
+      {
+        "title": "Grading System / 1 semester",
+        "anchor": "1_semester"
+      },
+      {
+        "title": "Grading System / 2 semester",
+        "anchor": "2_semester"
+      },
+      {
+        "title": "Grading System / Final Grade",
+        "anchor": "Final_Grade"
+      },
+      {
+        "title": "Grading System / Rounding Rules",
+        "anchor": "Rounding_Rules"
+      }
+    ]
+  },
+  "discrete": {
+    "revision": 98567,
+    "digest": "81c1e0dad842170c6c0a5dc86c47a1b41743c13244c3ad714825e20dd0b4125d",
+    "sections": [
+      {
+        "title": "Assessment and Grading / Homework",
+        "anchor": "Homework_2"
+      },
+      {
+        "title": "Assessment and Grading / Exam1 and the Interim Assessment",
+        "anchor": "Exam1_and_the_Interim_Assessment"
+      },
+      {
+        "title": "Assessment and Grading / Colloquium",
+        "anchor": "Colloquium_2"
+      },
+      {
+        "title": "Assessment and Grading / Bonuses",
+        "anchor": "Bonuses"
+      },
+      {
+        "title": "Assessment and Grading / Exam2, the Second Interim, and the Final Assessment",
+        "anchor": "Exam2%2C_the_Second_Interim%2C_and_the_Final_Assessment"
+      }
+    ]
+  },
+  "economics": {
+    "revision": 98364,
+    "digest": "baf67c5d0b4cbd64243e00f2579c5d5877ffb20c12701217630259afad21ef2f",
+    "sections": [
+      {
+        "title": "Grading System",
+        "anchor": "Grading_System"
+      },
+      {
+        "title": "Bonus Points",
+        "anchor": "Bonus_Points"
+      },
+      {
+        "title": "Final Grade Normalization",
+        "anchor": "Final_Grade_Normalization"
+      }
+    ]
+  }
+}

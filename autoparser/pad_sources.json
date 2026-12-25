@@ -1,0 +1,2214 @@
+{
+  "grade_layouts": {
+    "linear-1": {
+      "sections": [
+        {
+          "id": "attendance",
+          "section": "Посещаемость",
+          "range": "'Attendance'!A:AP",
+          "header_row": 2,
+          "anchors": {
+            "R2": "sum",
+            "S2": "per_1",
+            "AP2": "per_2"
+          },
+          "metrics": [
+            { "id": "r", "title": "Посещения · семестр 1", "column": "@R" },
+            { "id": "s", "title": "Доля посещений · семестр 1", "column": "@S" },
+            { "id": "ao", "title": "Посещения · семестр 2", "column": "@AO" },
+            { "id": "ap", "title": "Доля посещений · семестр 2", "column": "@AP" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "D",
+              "heading_row": 2,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "as_status": true
+            }
+          ]
+        },
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Main_Grades'!A:Z",
+          "header_row": 2,
+          "anchors": {
+            "D2": "HW_1",
+            "I2": "E_1",
+            "Z2": "F"
+          },
+          "metrics": [
+            { "id": "d", "title": "ДЗ · семестр 1", "column": "@D" },
+            { "id": "e", "title": "Квизы · семестр 1", "column": "@E" },
+            { "id": "f", "title": "Письменная работа · семестр 1", "column": "@F" },
+            { "id": "g", "title": "Устная работа · семестр 1", "column": "@G" },
+            { "id": "i", "title": "Экзамен · семестр 1", "column": "@I" },
+            { "id": "k", "title": "Посещаемость · семестр 1", "column": "@K" },
+            { "id": "l", "title": "Итог · семестр 1", "column": "@L" },
+            { "id": "n", "title": "ДЗ · семестр 2", "column": "@N" },
+            { "id": "o", "title": "Квизы · семестр 2", "column": "@O" },
+            { "id": "p", "title": "Письменная работа · семестр 2", "column": "@P" },
+            { "id": "q", "title": "Устная работа · семестр 2", "column": "@Q" },
+            { "id": "s", "title": "Экзамен · семестр 2", "column": "@S" },
+            { "id": "u", "title": "Посещаемость · семестр 2", "column": "@U" },
+            { "id": "v", "title": "Итог · семестр 2", "column": "@V" },
+            { "id": "y", "title": "Посещаемость за год", "column": "@Y" },
+            { "id": "z", "title": "Итог за курс", "column": "@Z", "course_final": true }
+          ]
+        }
+      ]
+    },
+    "english-3": {
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AH",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:V",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ]
+    },
+    "linear-totals-only": {
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Main_Grades'!A:Z",
+          "header_row": 2,
+          "anchors": {
+            "D2": "HW_1",
+            "I2": "E_1",
+            "Z2": "F"
+          },
+          "metrics": [
+            { "id": "d", "title": "ДЗ · семестр 1", "column": "@D" },
+            { "id": "e", "title": "Квизы · семестр 1", "column": "@E" },
+            { "id": "f", "title": "Письменная работа · семестр 1", "column": "@F" },
+            { "id": "g", "title": "Устная работа · семестр 1", "column": "@G" },
+            { "id": "i", "title": "Экзамен · семестр 1", "column": "@I" },
+            { "id": "k", "title": "Посещаемость · семестр 1", "column": "@K" },
+            { "id": "l", "title": "Итог · семестр 1", "column": "@L" },
+            { "id": "n", "title": "ДЗ · семестр 2", "column": "@N" },
+            { "id": "o", "title": "Квизы · семестр 2", "column": "@O" },
+            { "id": "p", "title": "Письменная работа · семестр 2", "column": "@P" },
+            { "id": "q", "title": "Устная работа · семестр 2", "column": "@Q" },
+            { "id": "s", "title": "Экзамен · семестр 2", "column": "@S" },
+            { "id": "u", "title": "Посещаемость · семестр 2", "column": "@U" },
+            { "id": "v", "title": "Итог · семестр 2", "column": "@V" },
+            { "id": "y", "title": "Посещаемость за год", "column": "@Y" },
+            { "id": "z", "title": "Итог за курс", "column": "@Z", "course_final": true }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость",
+          "range": "'Attendance'!A:AP",
+          "header_row": 2,
+          "anchors": {
+            "R2": "sum",
+            "S2": "per_1",
+            "AP2": "per_2"
+          },
+          "metrics": [
+            { "id": "r", "title": "Посещения · семестр 1", "column": "@R" },
+            { "id": "s", "title": "Доля посещений · семестр 1", "column": "@S" },
+            { "id": "ao", "title": "Посещения · семестр 2", "column": "@AO" },
+            { "id": "ap", "title": "Доля посещений · семестр 2", "column": "@AP" }
+          ]
+        }
+      ]
+    }
+  },
+  "grade_sheets": [
+    {
+      "id": "calculus-261",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "261",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'261 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-262",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "262",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'262 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-263",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "263",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'263 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-264",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "264",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'264 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-265",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "265",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'265 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-266",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "266",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'266 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "calculus-267",
+      "spreadsheet": "LOCAL_PAD_BOOK_calculus",
+      "course": "calculus",
+      "audience": "267",
+      "student_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "semester-1",
+          "section": "Первый семестр",
+          "range": "'267 1 semester'!A:AM",
+          "header_row": 3,
+          "anchors": {
+            "B1": "Semester 1",
+            "D3": "Mid",
+            "F3": "Exam",
+            "H3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "Мидтерм", "column": "@D" },
+            { "id": "e", "title": "Коллоквиум", "column": "@E" },
+            { "id": "f", "title": "Экзамен", "column": "@F" },
+            { "id": "h", "title": "Итог", "column": "@H" },
+            { "id": "am", "title": "Бонусы", "column": "@AM" },
+            { "id": "k", "title": "Квиз 1 · итог", "column": "@K" },
+            { "id": "n", "title": "Квиз 2 · итог", "column": "@N" },
+            { "id": "q", "title": "Квиз 3 · итог", "column": "@Q" },
+            { "id": "t", "title": "Квиз 4 · итог", "column": "@T" },
+            { "id": "w", "title": "Квиз 5 · итог", "column": "@W" },
+            { "id": "z", "title": "Квиз 6 · итог", "column": "@Z" },
+            { "id": "ac", "title": "Квиз 7 · итог", "column": "@AC" },
+            { "id": "af", "title": "Квиз 8 · итог", "column": "@AF" },
+            { "id": "ai", "title": "Квиз 9 · итог", "column": "@AI" },
+            { "id": "al", "title": "Квиз 10 · итог", "column": "@AL" }
+          ]
+        }
+      ],
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "cpp",
+      "spreadsheet": "LOCAL_PAD_BOOK_cpp",
+      "course": "cpp",
+      "audience": "*",
+      "student_column": "Surname Name",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "general",
+          "section": "Общая ведомость",
+          "range": "'General'!A:U",
+          "header_row": 1,
+          "anchors": {
+            "B1": "Surname Name",
+            "D1": "Group",
+            "T1": "Exam",
+            "U1": "Final"
+          },
+          "metrics": [
+            { "id": "e", "title": "Contest1", "column": "@E" },
+            { "id": "f", "title": "Contest2", "column": "@F" },
+            { "id": "g", "title": "Contest3", "column": "@G" },
+            { "id": "h", "title": "Contest4", "column": "@H" },
+            { "id": "i", "title": "Contest5", "column": "@I" },
+            { "id": "j", "title": "Contest6", "column": "@J" },
+            { "id": "k", "title": "Lab1", "column": "@K" },
+            { "id": "l", "title": "Lab2", "column": "@L" },
+            { "id": "m", "title": "Lab3", "column": "@M" },
+            { "id": "n", "title": "Lab4", "column": "@N" },
+            { "id": "o", "title": "Lab5", "column": "@O" },
+            { "id": "p", "title": "Lab6", "column": "@P" },
+            { "id": "q", "title": "CW1", "column": "@Q" },
+            { "id": "r", "title": "CW2", "column": "@R" },
+            { "id": "s", "title": "Colloc", "column": "@S" },
+            { "id": "t", "title": "Exam", "column": "@T" },
+            { "id": "u", "title": "Final", "column": "@U", "course_final": true }
+          ]
+        }
+      ],
+      "group_column": "Group",
+      "student_name_variants": [
+        "surname_given"
+      ]
+    },
+    {
+      "id": "discrete",
+      "spreadsheet": "LOCAL_PAD_BOOK_discrete",
+      "course": "discrete",
+      "audience": "*",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "hw-1a",
+          "section": "HW-1a",
+          "range": "'HW-1a'!A:L",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "L3": "Score"
+          },
+          "metrics": [
+            { "id": "d", "title": "1a", "column": "@D" },
+            { "id": "e", "title": "1b", "column": "@E" },
+            { "id": "f", "title": "1c", "column": "@F" },
+            { "id": "g", "title": "2a", "column": "@G" },
+            { "id": "h", "title": "2b", "column": "@H" },
+            { "id": "i", "title": "2c", "column": "@I" },
+            { "id": "l", "title": "Score", "column": "@L" }
+          ]
+        },
+        {
+          "id": "hw-1b",
+          "section": "HW-1b",
+          "range": "'HW-1b'!A:Q",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "Q3": "Score"
+          },
+          "metrics": [
+            { "id": "d", "title": "1a", "column": "@D" },
+            { "id": "e", "title": "1b", "column": "@E" },
+            { "id": "f", "title": "1c", "column": "@F" },
+            { "id": "j", "title": "2a", "column": "@J" },
+            { "id": "k", "title": "2b", "column": "@K" },
+            { "id": "l", "title": "2c", "column": "@L" },
+            { "id": "q", "title": "Score", "column": "@Q" }
+          ]
+        },
+        {
+          "id": "hw-1c",
+          "section": "HW-1c",
+          "range": "'HW-1c'!A:J",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "J3": "Score"
+          },
+          "metrics": [
+            { "id": "j", "title": "Score", "column": "@J" }
+          ]
+        },
+        {
+          "id": "exam-1",
+          "section": "Exam 1",
+          "range": "'Exam 1'!A:M",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "M3": "Exam 1"
+          },
+          "metrics": [
+            { "id": "l", "title": "Первичный балл", "column": "@L" },
+            { "id": "m", "title": "Экзамен 1", "column": "@M" }
+          ]
+        },
+        {
+          "id": "final",
+          "section": "Final grades",
+          "range": "'Final grades'!A:R",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "R3": "Final"
+          },
+          "metrics": [
+            { "id": "d", "title": "HW_A", "column": "@D" },
+            { "id": "e", "title": "Exam1", "column": "@E" },
+            { "id": "g", "title": "Interim 1", "column": "@G" },
+            { "id": "k", "title": "HW_B", "column": "@K" },
+            { "id": "l", "title": "HW_Test_B", "column": "@L" },
+            { "id": "m", "title": "Colloq", "column": "@M" },
+            { "id": "n", "title": "Bonus", "column": "@N" },
+            { "id": "o", "title": "Exam2", "column": "@O" },
+            { "id": "q", "title": "Interim 2", "column": "@Q" },
+            { "id": "r", "title": "Final", "column": "@R", "course_final": true }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Attendance",
+          "range": "'Attendance'!A:M",
+          "header_row": 2,
+          "anchors": {
+            "B2": "Student",
+            "C2": "Effective Group"
+          },
+          "metrics": [
+            { "id": "d", "title": "Seminar 1", "status_column": "@D" },
+            { "id": "e", "title": "Seminar 2", "status_column": "@E" },
+            { "id": "f", "title": "Seminar 3", "status_column": "@F" },
+            { "id": "g", "title": "Seminar 4", "status_column": "@G" },
+            { "id": "h", "title": "Seminar 5", "status_column": "@H" },
+            { "id": "i", "title": "Seminar 6", "status_column": "@I" },
+            { "id": "j", "title": "Seminar 7", "status_column": "@J" },
+            { "id": "k", "title": "Seminar 8", "status_column": "@K" },
+            { "id": "l", "title": "Seminar 9", "status_column": "@L" },
+            { "id": "m", "title": "Seminar 10", "status_column": "@M" }
+          ]
+        },
+        {
+          "id": "hw-2a",
+          "section": "HW-2a",
+          "range": "'HW-2a'!A:N",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "N3": "Score"
+          },
+          "metrics": [
+            { "id": "h", "title": "5a", "column": "@H" },
+            { "id": "i", "title": "5b", "column": "@I" },
+            { "id": "j", "title": "5c", "column": "@J" },
+            { "id": "k", "title": "6a", "column": "@K" },
+            { "id": "l", "title": "6b", "column": "@L" },
+            { "id": "n", "title": "Score", "column": "@N" }
+          ]
+        },
+        {
+          "id": "hw-2b",
+          "section": "HW-2b",
+          "range": "'HW-2b'!A:K",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "K3": "Score"
+          },
+          "metrics": [
+            { "id": "k", "title": "Score", "column": "@K" }
+          ]
+        },
+        {
+          "id": "hw-2c",
+          "section": "HW-2c",
+          "range": "'HW-2c'!A:M",
+          "header_row": 3,
+          "anchors": {
+            "B3": "Student",
+            "C3": "Effective Group",
+            "M3": "Score"
+          },
+          "metrics": [
+            { "id": "d", "title": "1a", "column": "@D" },
+            { "id": "e", "title": "1b", "column": "@E" },
+            { "id": "m", "title": "Score", "column": "@M" }
+          ]
+        }
+      ],
+      "group_column": "Effective Group",
+      "group_block_column": "@A"
+    },
+    {
+      "id": "economics",
+      "spreadsheet": "LOCAL_PAD_BOOK_economics",
+      "course": "economics",
+      "audience": "*",
+      "student_column": "Student",
+      "group_block_column": "@A",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "attendance",
+          "section": "Посещаемость и активность",
+          "range": "'Attendance'!A:AU",
+          "header_row": 5,
+          "anchors": {
+            "A5": "Group",
+            "B5": "Student",
+            "C3": "Seminar 1",
+            "C5": "List",
+            "D5": "Chat",
+            "E5": "Activity",
+            "U3": "Total Points",
+            "X3": "Seminar 1",
+            "AP3": "Lecture 1",
+            "AP5": "List",
+            "AU3": "Total Points"
+          },
+          "metrics": [
+            { "id": "block1-seminar1-list", "title": "Блок 1 · семинар 1 · отметка в списке", "status_column": "@C" },
+            { "id": "block1-seminar1-chat", "title": "Блок 1 · семинар 1 · отметка в чате", "status_column": "@D" },
+            { "id": "block1-seminar1-activity", "title": "Блок 1 · семинар 1 · активность", "column": "@E" },
+            { "id": "block1-seminar2-list", "title": "Блок 1 · семинар 2 · отметка в списке", "status_column": "@F" },
+            { "id": "block1-seminar2-chat", "title": "Блок 1 · семинар 2 · отметка в чате", "status_column": "@G" },
+            { "id": "block1-seminar2-activity", "title": "Блок 1 · семинар 2 · активность", "column": "@H" },
+            { "id": "block1-seminar3-list", "title": "Блок 1 · семинар 3 · отметка в списке", "status_column": "@I" },
+            { "id": "block1-seminar3-chat", "title": "Блок 1 · семинар 3 · отметка в чате", "status_column": "@J" },
+            { "id": "block1-seminar3-activity", "title": "Блок 1 · семинар 3 · активность", "column": "@K" },
+            { "id": "block1-seminar4-list", "title": "Блок 1 · семинар 4 · отметка в списке", "status_column": "@L" },
+            { "id": "block1-seminar4-chat", "title": "Блок 1 · семинар 4 · отметка в чате", "status_column": "@M" },
+            { "id": "block1-seminar4-activity", "title": "Блок 1 · семинар 4 · активность", "column": "@N" },
+            { "id": "block1-seminar5-list", "title": "Блок 1 · семинар 5 · отметка в списке", "status_column": "@O" },
+            { "id": "block1-seminar5-chat", "title": "Блок 1 · семинар 5 · отметка в чате", "status_column": "@P" },
+            { "id": "block1-seminar5-activity", "title": "Блок 1 · семинар 5 · активность", "column": "@Q" },
+            { "id": "block1-seminar6-list", "title": "Блок 1 · семинар 6 · отметка в списке", "status_column": "@R" },
+            { "id": "block1-seminar6-chat", "title": "Блок 1 · семинар 6 · отметка в чате", "status_column": "@S" },
+            { "id": "block1-seminar6-activity", "title": "Блок 1 · семинар 6 · активность", "column": "@T" },
+            { "id": "block2-seminar1-list", "title": "Блок 2 · семинар 1 · отметка в списке", "status_column": "@X" },
+            { "id": "block2-seminar1-chat", "title": "Блок 2 · семинар 1 · отметка в чате", "status_column": "@Y" },
+            { "id": "block2-seminar1-activity", "title": "Блок 2 · семинар 1 · активность", "column": "@Z" },
+            { "id": "block2-seminar2-list", "title": "Блок 2 · семинар 2 · отметка в списке", "status_column": "@AA" },
+            { "id": "block2-seminar2-chat", "title": "Блок 2 · семинар 2 · отметка в чате", "status_column": "@AB" },
+            { "id": "block2-seminar2-activity", "title": "Блок 2 · семинар 2 · активность", "column": "@AC" },
+            { "id": "block2-seminar3-list", "title": "Блок 2 · семинар 3 · отметка в списке", "status_column": "@AD" },
+            { "id": "block2-seminar3-chat", "title": "Блок 2 · семинар 3 · отметка в чате", "status_column": "@AE" },
+            { "id": "block2-seminar3-activity", "title": "Блок 2 · семинар 3 · активность", "column": "@AF" },
+            { "id": "block2-seminar4-list", "title": "Блок 2 · семинар 4 · отметка в списке", "status_column": "@AG" },
+            { "id": "block2-seminar4-chat", "title": "Блок 2 · семинар 4 · отметка в чате", "status_column": "@AH" },
+            { "id": "block2-seminar4-activity", "title": "Блок 2 · семинар 4 · активность", "column": "@AI" },
+            { "id": "block2-seminar5-list", "title": "Блок 2 · семинар 5 · отметка в списке", "status_column": "@AJ" },
+            { "id": "block2-seminar5-chat", "title": "Блок 2 · семинар 5 · отметка в чате", "status_column": "@AK" },
+            { "id": "block2-seminar5-activity", "title": "Блок 2 · семинар 5 · активность", "column": "@AL" },
+            { "id": "block2-seminar6-list", "title": "Блок 2 · семинар 6 · отметка в списке", "status_column": "@AM" },
+            { "id": "block2-seminar6-chat", "title": "Блок 2 · семинар 6 · отметка в чате", "status_column": "@AN" },
+            { "id": "block2-seminar6-activity", "title": "Блок 2 · семинар 6 · активность", "column": "@AO" },
+            { "id": "attendance-points", "title": "Сумма баллов за посещаемость · первый блок", "column": "@U" },
+            { "id": "lecture1", "title": "Лекция 1 · посещаемость", "status_column": "@AP" },
+            { "id": "lecture2", "title": "Лекция 2 · посещаемость", "status_column": "@AQ" },
+            { "id": "lecture3", "title": "Лекция 3 · посещаемость", "status_column": "@AR" },
+            { "id": "lecture4", "title": "Лекция 4 · посещаемость", "status_column": "@AS" },
+            { "id": "lecture5", "title": "Лекция 5 · посещаемость", "status_column": "@AT" },
+            { "id": "au", "title": "Сумма баллов за посещаемость · второй блок", "column": "@AU" }
+          ]
+        },
+        {
+          "id": "quizzes",
+          "section": "Quizzes",
+          "range": "'Quizzes'!A:K",
+          "header_row": 5,
+          "anchors": {
+            "A5": "Group",
+            "B5": "Student"
+          },
+          "metrics": [
+            { "id": "c", "title": "Quiz 1 · блок 1", "column": "@C" },
+            { "id": "d", "title": "Quiz 2 · блок 1", "column": "@D" },
+            { "id": "e", "title": "Quiz 3 · блок 1", "column": "@E" },
+            { "id": "f", "title": "Quiz AVG · блок 1", "column": "@F" },
+            { "id": "h", "title": "Quiz 1 · блок 2", "column": "@H" },
+            { "id": "i", "title": "Quiz 2 · блок 2", "column": "@I" },
+            { "id": "j", "title": "Quiz 3 · блок 2", "column": "@J" },
+            { "id": "k", "title": "Quiz AVG · блок 2", "column": "@K" }
+          ]
+        },
+        {
+          "id": "bonuses",
+          "section": "Bonuses",
+          "range": "'Bonuses'!A:L",
+          "header_row": 4,
+          "anchors": {
+            "A4": "Group",
+            "B4": "Student"
+          },
+          "metrics": [
+            { "id": "c", "title": "Bonus 1 · блок 1", "column": "@C" },
+            { "id": "d", "title": "Bonus 2 · блок 1", "column": "@D" },
+            { "id": "e", "title": "Bonus 3 · блок 1", "column": "@E" },
+            { "id": "f", "title": "Bonus 4 · блок 1", "column": "@F" },
+            { "id": "g", "title": "Bonus Total · блок 1", "column": "@G" },
+            { "id": "i", "title": "Bonus 1 · блок 2", "column": "@I" },
+            { "id": "j", "title": "Bonus 2 · блок 2", "column": "@J" },
+            { "id": "k", "title": "Bonus 3 · блок 2", "column": "@K" },
+            { "id": "l", "title": "Bonus Total · блок 2", "column": "@L" }
+          ]
+        },
+        {
+          "id": "final",
+          "section": "Сводная оценка",
+          "range": "'Final Grade'!A1:Q250",
+          "header_row": 5,
+          "anchors": {
+            "A5": "Group",
+            "B5": "Student",
+            "C3": "Quizz AVG",
+            "H3": "Quiz AVG",
+            "J3": "Exam",
+            "N2": "Bonus LMS",
+            "O2": "Total Bonus",
+            "Q2": "Course Grade"
+          },
+          "metrics": [
+            { "id": "quiz-avg-1", "title": "Средний балл за квизы · первый блок", "column": "@C" },
+            { "id": "quiz-avg-2", "title": "Средний балл за квизы · второй блок", "column": "@H" },
+            { "id": "exam", "title": "Экзамен", "column": "@J" },
+            { "id": "bonus-lms", "title": "Бонусы LMS", "column": "@N" },
+            { "id": "total-bonus", "title": "Сумма бонусов", "column": "@O" },
+            { "id": "course-grade", "title": "Итоговая оценка", "column": "@Q", "course_final": true }
+          ]
+        },
+        {
+          "id": "colloquium",
+          "section": "Коллоквиумы",
+          "range": "'Colloquim'!A:E",
+          "header_row": 4,
+          "anchors": {
+            "A4": "Group",
+            "B4": "Student",
+            "C2": "Microeconomics Colloquim",
+            "E2": "Macroeconomics Colloquim"
+          },
+          "metrics": [
+            { "id": "micro", "title": "Коллоквиум по микроэкономике", "column": "@C" },
+            { "id": "macro", "title": "Коллоквиум по макроэкономике", "column": "@E" }
+          ]
+        },
+        {
+          "id": "written-test",
+          "section": "Контрольная и экзамен",
+          "range": "'Written Test'!A:F",
+          "header_row": 4,
+          "anchors": {
+            "A4": "Group",
+            "B4": "Student",
+            "C2": "Microeconomics Midterm",
+            "E2": "Macroeconomics Exam",
+            "F3": "Attended the exam"
+          },
+          "metrics": [
+            { "id": "midterm", "title": "Мидтерм по микроэкономике", "column": "@C" },
+            {
+              "id": "exam",
+              "title": "Экзамен по макроэкономике",
+              "column": "@E",
+              "status_column": "@F"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group",
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ]
+    },
+    {
+      "id": "linear-261",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-261",
+      "course": "linear",
+      "audience": "261",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-1"
+    },
+    {
+      "id": "linear-262",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-262",
+      "course": "linear",
+      "audience": "262",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-1"
+    },
+    {
+      "id": "linear-263",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-263",
+      "course": "linear",
+      "audience": "263",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-1"
+    },
+    {
+      "id": "linear-264",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-264",
+      "course": "linear",
+      "audience": "264",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-1"
+    },
+    {
+      "id": "linear-265",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-265",
+      "course": "linear",
+      "audience": "265",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-totals-only"
+    },
+    {
+      "id": "linear-266",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-266",
+      "course": "linear",
+      "audience": "266",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-totals-only"
+    },
+    {
+      "id": "linear-267",
+      "spreadsheet": "LOCAL_PAD_BOOK_linear-267",
+      "course": "linear",
+      "audience": "267",
+      "student_column": "@B",
+      "student_full_name": true,
+      "student_name_variants": [
+        "surname_given",
+        "given_surname"
+      ],
+      "layout": "linear-1"
+    },
+    {
+      "id": "english-261-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-261-1",
+      "course": "english",
+      "audience": "261-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AY",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AP",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:Q",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-261-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-261-2",
+      "course": "english",
+      "audience": "261-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AY",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AU",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:P",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-262-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-262-1",
+      "course": "english",
+      "audience": "262-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AY",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AP",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!1:29",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "I10": "Grade",
+            "C8": "Date -->"
+          },
+          "metrics": [
+            {
+              "id": "points",
+              "title": "Баллы за тесты",
+              "column": "@F",
+              "max_cell": "F28"
+            },
+            { "id": "grade", "title": "Оценка за тесты", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "test",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 29,
+              "maximum_row": 28
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-262-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-262-2",
+      "course": "english",
+      "audience": "262-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AC",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:Q",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-263-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-263-1",
+      "course": "english",
+      "audience": "263-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AF",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:S",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-263-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-263-2",
+      "course": "english",
+      "audience": "263-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AE",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:S",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-264-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-264-1",
+      "course": "english",
+      "audience": "264-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AD",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:U",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-264-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-264-2",
+      "course": "english",
+      "audience": "264-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AX",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AF",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:R",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-265-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-265-1",
+      "course": "english",
+      "audience": "265-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AI",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:O",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-265-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-265-2",
+      "course": "english",
+      "audience": "265-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AF",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:P",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-266-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-266-1",
+      "course": "english",
+      "audience": "266-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "group_column": "Group",
+      "layout": "english-3"
+    },
+    {
+      "id": "english-266-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-266-2",
+      "course": "english",
+      "audience": "266-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "group_column": "Group",
+      "layout": "english-3"
+    },
+    {
+      "id": "english-267-1",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-267-1",
+      "course": "english",
+      "audience": "267-1",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:I",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:Z",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:R",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    },
+    {
+      "id": "english-267-2",
+      "spreadsheet": "LOCAL_PAD_BOOK_english-267-2",
+      "course": "english",
+      "audience": "267-2",
+      "student_column": "Student",
+      "student_full_name": true,
+      "sections": [
+        {
+          "id": "summary",
+          "section": "Сводная ведомость",
+          "range": "'Grade'!A:AO",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "X8": "Total Mod 1-2",
+            "AO8": "Total Mod 3-4"
+          },
+          "metrics": [
+            { "id": "x", "title": "Итог модули 1–2", "column": "@X" },
+            { "id": "ao", "title": "Итог модули 3–4", "column": "@AO" }
+          ]
+        },
+        {
+          "id": "attendance",
+          "section": "Посещаемость и работа на занятиях",
+          "range": "'Attendance&Classwork'!A:AZ",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "attendance",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 10
+            }
+          ]
+        },
+        {
+          "id": "homework",
+          "section": "Домашние работы",
+          "range": "'Homework'!A:AC",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "homework",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        },
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!A:P",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "F10": "points",
+            "I10": "Grade"
+          },
+          "metrics": [
+            { "id": "f", "title": "Баллы · модули 1–2", "column": "@F" },
+            { "id": "i", "title": "Оценка · модули 1–2", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "tests",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}"
+            }
+          ]
+        }
+      ],
+      "group_column": "Group"
+    }
+  ]
+}

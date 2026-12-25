@@ -1,0 +1,15 @@
+.env
+client_secret*.json
+.venv/
+.test-deps/
+.test-data/
+.wrangler/
+__pycache__/
+*.py[cod]
+data/
+config/sources.json
+*.local.json
+*.sqlite3*
+*.before-student-agent
+*.session
+*.session.tmp

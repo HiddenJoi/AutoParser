@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!autoparser/
+!autoparser/*.py
+!autoparser/pad_sources.json
+!autoparser/grading_revisions.json
+!miniapp/
+!miniapp/public/
+!miniapp/public/*.html
+!miniapp/public/*.css
+!miniapp/public/*.js
+**/__pycache__/

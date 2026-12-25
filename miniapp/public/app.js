@@ -1,0 +1,1130 @@
+import { apiBaseUrl } from './config.js';
+
+const telegram = window.Telegram?.WebApp;
+const content = document.querySelector('#content');
+const themePicker = document.querySelector('#theme');
+const tabs = document.querySelectorAll('[data-tab]');
+const moscowTime = new Intl.DateTimeFormat('ru-RU', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow',
+});
+const moscowDate = new Intl.DateTimeFormat('sv-SE', {
+  year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Europe/Moscow',
+});
+const calendarDay = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const weekday = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', timeZone: 'UTC' });
+const agendaBuckets = {
+  overdue: 'Просрочено', today: 'На сегодня', upcoming: 'Предстоит', undated: 'Без срока', done: 'Выполнено',
+};
+
+let tab = 'today';
+let subject = null;
+let section = null;
+let subjectFilter = '';
+let request;
+let selectedItem = null;
+let chat = newChat();
+
+function newChat(draft = '', item = null, course = null) {
+  return { draft, item, course, id: null, turns: [], detailed: false };
+}
+
+function element(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function button(label, action, className = '') {
+  const node = element('button', className, label);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+function applyTheme(theme) {
+  const selected = ['violet', 'graphite', 'light'].includes(theme) ? theme : 'violet';
+  document.documentElement.dataset.theme = selected;
+  themePicker.value = selected;
+  const styles = getComputedStyle(document.documentElement);
+  const background = styles.getPropertyValue('--background').trim();
+  const surface = styles.getPropertyValue('--surface').trim();
+  if (telegram?.isVersionAtLeast?.('6.1')) telegram.setBackgroundColor(background);
+  if (telegram?.isVersionAtLeast?.('6.9')) telegram.setHeaderColor(background);
+  if (telegram?.isVersionAtLeast?.('7.10')) telegram.setBottomBarColor(surface);
+}
+
+let savedTheme;
+try { savedTheme = localStorage.getItem('autoparser-theme'); } catch { /* Storage can be disabled. */ }
+applyTheme(savedTheme);
+themePicker.addEventListener('change', () => {
+  applyTheme(themePicker.value);
+  try { localStorage.setItem('autoparser-theme', themePicker.value); } catch { /* Keep the session theme. */ }
+});
+
+function heading(title, group) {
+  const row = element('div', 'heading');
+  const name = element('h1', '', title);
+  name.tabIndex = -1;
+  row.append(name);
+  if (group) row.append(element('p', 'group', `Группа ${group}`));
+  content.append(row);
+}
+
+function notice(text, actionLabel, action) {
+  const box = element('div', 'notice');
+  const message = element('p', '', text);
+  message.setAttribute('role', 'status');
+  box.append(message);
+  if (action) box.append(button(actionLabel, action));
+  content.append(box);
+}
+
+function sourceLink(url, title) {
+  let target;
+  try { target = new URL(url); } catch { return null; }
+  if (target.protocol !== 'https:' || target.username || target.password) return null;
+  const link = element('a', 'source-link', 'Источник ↗');
+  link.href = target.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.setAttribute('aria-label', `Источник задания «${title}»`);
+  if (telegram?.openLink) {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      telegram.openLink(target.href);
+    });
+  }
+  return link;
+}
+
+function chartCard(title, caption) {
+  const chart = element('figure', 'card chart-card');
+  const header = element('figcaption', 'chart-heading');
+  header.append(element('h2', '', title));
+  if (caption) header.append(element('span', 'subject', caption));
+  chart.append(header);
+  return chart;
+}
+
+function chartBars(rows, maximum, select) {
+  const list = element('ul', 'chart-bar-list');
+  for (const row of rows) {
+    const item = element('li');
+    const control = select ? button('', () => select(row.key), 'chart-bar-button') : element('div', 'chart-bar-static');
+    if (select) {
+      control.dataset.key = row.key;
+      control.setAttribute('aria-pressed', 'false');
+    }
+    const label = element('span', 'chart-bar-label', row.label);
+    const value = element('strong', 'chart-bar-value', row.display ?? String(row.value));
+    const track = element('progress', 'chart-progress');
+    track.max = maximum;
+    track.value = row.value;
+    track.setAttribute('aria-hidden', 'true');
+    control.append(label, value, track);
+    item.append(control);
+    list.append(item);
+  }
+  return list;
+}
+
+function showHomework({ group, items }) {
+  heading('Ближайшие задания', group);
+  if (!items.length) {
+    notice(group ? 'Ближайших заданий пока нет.' : 'Укажи группу в чате через /group.');
+    return;
+  }
+
+  const counts = new Map();
+  for (const item of items) counts.set(item.subject, (counts.get(item.subject) ?? 0) + 1);
+  const subjects = [...counts.keys()];
+  const filter = element('div', 'filter');
+  const label = element('label', '', 'Предмет');
+  const select = element('select');
+  select.id = 'subject-filter';
+  label.htmlFor = select.id;
+  select.append(new Option('Все предметы', ''));
+  for (const name of subjects) select.append(new Option(name, name));
+  select.value = subjects.includes(subjectFilter) ? subjectFilter : '';
+  filter.append(label, select);
+  const list = element('ul', 'list');
+  const rows = subjects.map(name => ({ key: name, label: name, value: counts.get(name) }))
+    .sort((a, b) => b.value - a.value);
+  const chart = chartCard('Задания по предметам', `Всего заданий: ${items.length}`);
+  const bars = chartBars(rows, rows[0].value, name => {
+    select.value = select.value === name ? '' : name;
+    drawTasks();
+  });
+  chart.append(bars);
+  if (subjects.length > 1) content.append(chart);
+  content.append(filter, list);
+
+  function drawTasks() {
+    subjectFilter = select.value;
+    for (const control of bars.querySelectorAll('button')) {
+      control.setAttribute('aria-pressed', String(control.dataset.key === subjectFilter));
+    }
+    list.replaceChildren();
+    for (const item of items) {
+      if (subjectFilter && item.subject !== subjectFilter) continue;
+      const card = element('li', 'card task');
+      const details = element('div', 'task-details');
+      details.append(element('p', 'subject', item.label), element('h2', '', item.title),
+        element('p', 'deadline', item.deadline_label));
+      card.append(details);
+      const link = sourceLink(item.url, item.title);
+      if (link) card.append(link);
+      list.append(card);
+    }
+  }
+
+  drawTasks();
+  select.addEventListener('change', drawTasks);
+}
+
+function pickList(items, choose) {
+  const list = element('ul', 'list');
+  for (const item of items) {
+    const row = element('li');
+    const choice = button(item.title, () => choose(item), 'pick');
+    const arrow = element('span', '', '›');
+    arrow.setAttribute('aria-hidden', 'true');
+    choice.append(arrow);
+    row.append(choice);
+    list.append(row);
+  }
+  content.append(list);
+}
+
+function back() {
+  if (tab !== 'grades' || !subject) return;
+  if (section && subject.sections.length > 1) section = null;
+  else subject = section = null;
+  render(true);
+}
+
+function showOverallRanking(ranking) {
+  const card = element('section', 'card overall-ranking');
+  card.append(element('h2', '', 'Общий рейтинг'));
+  const ranks = element('dl', 'rankings');
+  for (const scope of ['group', 'cohort']) {
+    const rank = ranking[scope];
+    const entry = element('div');
+    const title = scope === 'group' ? (rank ? `Группа ${rank.audience}` : 'Группа') : 'Поток';
+    entry.append(element('dt', '', title));
+    if (!rank) {
+      entry.append(element('dd', '', 'Мало данных для сравнения'));
+    } else {
+      entry.append(element('dd', 'overall-place', `${rank.place} из ${rank.count}`));
+      const average = Number(rank.average).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+      entry.append(element('p', 'rank-coverage', `Средний балл ${average} из 10`),
+        element('p', 'rank-coverage', rank.subjects.join(' · ')));
+      if (scope === 'cohort') entry.append(element('p', 'rank-coverage', `Групп в выборке: ${rank.groups}`));
+    }
+    ranks.append(entry);
+  }
+  card.append(ranks, element('p', 'ranking-note', 'Для сравнения нужны итоговые оценки по одним и тем же предметам.'));
+  content.append(card);
+}
+
+function showGrades(data) {
+  if (!subject) {
+    heading('Мои оценки');
+    if (!data.hint && data.overall_ranking) showOverallRanking(data.overall_ranking);
+    content.append(button('Рассчитать итоговую', showGrading, 'grade-calculator'));
+    if (data.hint || !data.subjects.length) {
+      notice(data.hint || 'Для выбранной группы пока нет ведомостей. Источники доступны через /status.');
+    } else {
+      pickList(data.subjects, (chosen) => {
+        subject = chosen;
+        section = chosen.sections.length === 1 ? chosen.sections[0] : null;
+        render(true);
+      });
+    }
+    return;
+  }
+
+  content.append(button(section && subject.sections.length > 1 ? '← К разделам' : '← К предметам', back, 'back'));
+  const askCourse = button('Спросить о предмете', () => openTab('assistant', null, `Мои оценки по ${subject.title}?`, subject));
+  if (!section) {
+    heading(subject.title);
+    content.append(askCourse);
+    pickList(subject.sections, (chosen) => {
+      section = chosen;
+      render(true);
+    });
+    return;
+  }
+
+  heading(section.title);
+  content.append(element('p', 'context', subject.title), askCourse);
+  if (data.hint) {
+    notice(data.hint);
+    return;
+  }
+  if (data.last_success) {
+    const updated = moscowTime.format(new Date(data.last_success));
+    const message = data.update_failed ? ' · обновление не удалось' : '';
+    content.append(element('p', 'updated', `Обновлено ${updated} МСК${message}`));
+  }
+  if (!data.grades.length) {
+    const empty = data.last_success ? 'В разделе пока нет оценок.' : 'Ожидается первое обновление.';
+    notice(data.update_failed && !data.last_success ? 'Первое обновление не удалось. Проверь /status в чате.' : empty);
+    return;
+  }
+  const scores = data.grades.flatMap(grade => {
+    const value = gradeNumber(grade.value);
+    const maximum = gradeNumber(grade.maximum);
+    if (value === null || value < 0 || maximum === null || maximum <= 0 || value > maximum) return [];
+    const percent = Math.round(100 * (value / maximum));
+    return [{ label: grade.title, value: 100 * (value / maximum), display: `${percent}%` }];
+  });
+  if (scores.length > 1) {
+    const chart = chartCard('Баллы в разделе', 'Доля от максимума');
+    chart.append(chartBars(scores.slice(0, 6), 100));
+    if (scores.length > 6) {
+      const more = element('details', 'chart-more');
+      more.append(element('summary', '', `Остальные работы · ${scores.length - 6}`), chartBars(scores.slice(6), 100));
+      chart.append(more);
+    }
+    content.append(chart);
+  }
+  const list = element('ul', 'list');
+  for (const grade of data.grades) {
+    const row = element('li', 'card grade-row');
+    const result = element('div', 'grade-value');
+    if (grade.value !== null || grade.maximum !== null) {
+      const points = grade.maximum === null ? grade.value : `${grade.value ?? '—'} / ${grade.maximum}`;
+      result.append(element('p', '', points));
+    }
+    if (grade.status !== null) result.append(element('p', 'grade-status', grade.status));
+    row.append(element('p', 'grade-title', grade.title), result);
+    const value = gradeNumber(grade.value);
+    const maximum = gradeNumber(grade.maximum);
+    if (value !== null && value >= 0 && maximum > 0 && value <= maximum) {
+      const bar = element('progress', 'score-bar');
+      bar.max = maximum;
+      bar.value = value;
+      bar.setAttribute('aria-hidden', 'true');
+      row.append(bar);
+    }
+    if (grade.course_final) row.prepend(element('strong', 'course-final', 'Итог за предмет'));
+    if (grade.ranking || (grade.course_final && value !== null)) {
+      const ranks = element('dl', 'rankings');
+      const groupRank = grade.ranking?.group;
+      const cohortRank = grade.ranking?.cohort;
+      const groupLabel = groupRank?.audience?.includes('-') ? 'Подгруппа' : 'Группа';
+      for (const [label, rank] of [[groupRank ? `${groupLabel} ${groupRank.audience}` : groupLabel, groupRank],
+        ['Поток', cohortRank]]) {
+        const cell = element('div');
+        cell.append(element('dt', '', label), element('dd', '', rank ? `${rank.place} из ${rank.count}` : 'Недостаточно данных'));
+        if (rank && rank === cohortRank) cell.append(element('span', 'rank-coverage', `Групп в выборке: ${rank.groups}`));
+        ranks.append(cell);
+      }
+      row.append(ranks);
+    }
+    list.append(row);
+  }
+  content.append(list);
+  if (data.grades.some(grade => grade.ranking?.group || grade.ranking?.cohort)) {
+    content.append(element('p', 'ranking-note', 'Одинаковые баллы делят одно место.'));
+  }
+}
+
+function gradeNumber(raw) {
+  const text = String(raw ?? '').trim().replace(',', '.');
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(text)) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function showGrading() {
+  if (content.querySelector('#grade-calculation')) return;
+  const block = element('div', 'card student-form');
+  block.id = 'grade-calculation';
+  content.append(block);
+  try {
+    const data = await api('/api/grading');
+    if (!data.available) {
+      block.append(element('p', 'student-message', 'Калькулятор появится после подключения подтверждённой формулы предмета.'));
+      return;
+    }
+    block.append(element('h2', '', `${data.course} · ${data.term}`));
+    const source = sourceLink(data.source, 'Правила оценивания');
+    if (source) block.append(source);
+    const form = element('form', 'student-form');
+    const scores = {};
+    for (const part of data.components) {
+      const field = input(form, `${part.name} · до ${part.maximum}, вес ${part.weight}`, part.id, 'number', part.observed);
+      field.min = '0'; field.max = part.maximum; field.step = 'any';
+      scores[part.id] = field;
+    }
+    const target = input(form, 'Целевой балл', 'target', 'number');
+    target.min = '0'; target.max = data.scale; target.step = 'any';
+    const variableLabel = element('label', 'student-field', 'Компонент для расчёта цели');
+    const variable = element('select');
+    for (const part of data.components) variable.append(new Option(part.name, part.id));
+    variableLabel.append(variable);
+    form.append(variableLabel);
+    submit(form, 'Рассчитать', async () => {
+      const result = await api('/api/grading', { body: {
+        scores: Object.fromEntries(Object.entries(scores).map(([key, field]) => [key, field.value || null])),
+        target: target.value || null, variable: variable.value,
+      } });
+      const lines = [result.result == null ? `Не хватает баллов · ${result.missing.join(', ')}` : `Итог · ${result.result}`];
+      if (result.blocked_by.length) lines.push(`Не пройден порог · ${result.blocked_by.join(', ')}`);
+      if (result.target_status === 'possible') lines.push(`Требуется · ${result.required}`);
+      if (result.target_status === 'unreachable') lines.push('Цель недостижима при этих баллах.');
+      if (result.target_status === 'missing') lines.push('Для цели укажи остальные баллы.');
+      return lines.join('\n');
+    });
+    block.append(form);
+  } catch (error) { block.append(element('p', 'student-message', error.message)); }
+}
+
+async function api(path, options = {}) {
+  const { body, signal, pdf } = options;
+  const headers = { Authorization: `tma ${telegram.initData}` };
+  if (body) headers['Content-Type'] = pdf ? 'application/pdf' : 'application/json';
+  const response = await fetch(`${apiBaseUrl.replace(/\/$/, '')}${path}`, {
+    headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
+    method: body ? 'POST' : 'GET', body: body && (pdf ? body : JSON.stringify(body)),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(result.error || 'Запрос не выполнен. Попробуй снова.');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function openTab(next, item = null, question = '', course = null) {
+  if (next === 'assistant' && (item || course || question)) {
+    if (item || course) chat = newChat(question, item, course);
+    else chat.draft = question;
+  }
+  tab = next;
+  subject = section = null;
+  selectedItem = item;
+  render(true);
+}
+
+function input(form, title, name, type = 'text', value = '') {
+  const label = element('label', 'student-field', title);
+  const field = element(type === 'textarea' ? 'textarea' : 'input');
+  if (type !== 'textarea') field.type = type;
+  field.name = name;
+  field.value = value ?? '';
+  label.append(field);
+  form.append(label);
+  return field;
+}
+
+function submit(form, title, handler) {
+  const status = element('p', 'student-message');
+  status.setAttribute('role', 'status');
+  const control = element('button', 'action', title);
+  control.type = 'submit';
+  form.append(control, status);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (control.disabled) return;
+    control.disabled = true;
+    status.textContent = 'Обработка…';
+    try {
+      status.textContent = await handler() || '';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      control.disabled = false;
+    }
+  });
+}
+
+function displayDate(value) {
+  if (!value) return 'срок уточняется';
+  if (value.length === 10) return value.split('-').reverse().join('.');
+  return `${moscowTime.format(new Date(value))} МСК`;
+}
+
+function changeList(changes) {
+  const list = element('ul', 'list');
+  for (const change of changes) {
+    const line = element('li', 'card');
+    line.append(element('strong', '', change.title));
+    if (change.field === 'deadline') {
+      line.append(element('p', 'deadline', `${displayDate(change.previous)} → ${displayDate(change.current)}`));
+    } else if (change.field === 'grade') {
+      line.append(element('p', 'deadline', change.previous ? `${change.previous} → ${change.current}` : change.current));
+    } else if (change.field === 'requirements' || change.field === 'title') {
+      line.append(element('p', 'student-text', change.current));
+    }
+    if (change.evidence) line.append(element('blockquote', 'student-text', change.evidence));
+    line.append(element('p', 'subject', moscowTime.format(new Date(change.observed_at))));
+    const link = sourceLink(change.url, change.title);
+    if (link) line.append(link);
+    list.append(line);
+  }
+  return list;
+}
+
+function dueDay(item) {
+  if (!item.deadline || item.bucket === 'done' || item.completed_at) return null;
+  if (item.deadline.length === 10) return item.deadline;
+  return moscowDate.format(new Date(item.deadline));
+}
+
+function weekChart(items, selectDay) {
+  const counts = new Map();
+  for (const item of items) {
+    const day = dueDay(item);
+    if (day) counts.set(day, (counts.get(day) || 0) + 1);
+  }
+  const start = new Date(moscowDate.format(new Date()) + 'T00:00:00Z');
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(start);
+    date.setUTCDate(start.getUTCDate() + index);
+    const key = date.toISOString().slice(0, 10);
+    return { date, key, count: counts.get(key) || 0 };
+  });
+  const peak = Math.max(1, ...days.map(day => day.count));
+  const figure = element('figure', 'week-chart');
+  const caption = element('figcaption', 'chart-heading');
+  caption.append(element('h2', '', 'Дедлайны на неделю'), element('span', 'chart-range',
+    `${calendarDay.format(start)} — ${calendarDay.format(days[6].date)} · МСК`));
+  const bars = element('div', 'week-bars');
+  const reset = button('Показать все задания', () => choose(null), 'chart-reset');
+  reset.hidden = true;
+  let selected = null;
+  function choose(key) {
+    selected = selected === key ? null : key;
+    for (const control of bars.children) control.setAttribute('aria-pressed', String(control.dataset.day === selected));
+    reset.hidden = !selected;
+    selectDay(selected);
+  }
+  for (const { key, date, count } of days) {
+    const control = button('', () => choose(key), 'chart-day');
+    control.dataset.day = key;
+    control.disabled = count === 0;
+    control.setAttribute('aria-pressed', 'false');
+    const dayText = calendarDay.format(date);
+    control.setAttribute('aria-label', `${dayText}, открытых заданий — ${count}`);
+    const track = element('span', 'week-track');
+    const fill = element('span', 'week-fill');
+    fill.style.height = `${100 * count / peak}%`;
+    track.append(fill);
+    control.append(element('span', 'week-count', String(count)), track, element('span', 'weekday', weekday.format(date)),
+      element('span', 'day-number', String(date.getUTCDate())));
+    bars.append(control);
+  }
+  figure.append(caption, bars, reset);
+  return figure;
+}
+
+function showToday({ group, items, changes }) {
+  heading('Сегодня', group);
+  const actions = element('div', 'student-actions today-actions');
+  actions.append(button('Добавить задание', () => openTab('inbox'), 'primary'),
+    button('Есть 40 минут', () => openTab('assistant', null, 'Что можно сделать за 40 минут?')),
+    button('План на неделю', () => showPlan()), button('Начать подготовку', () => openTab('tutor')));
+  const groups = element('div', 'agenda-groups');
+  let day = null;
+  let bucket = null;
+  const counts = new Map(Object.keys(agendaBuckets).map(key => [key, 0]));
+  for (const item of items) counts.set(item.bucket, (counts.get(item.bucket) ?? 0) + 1);
+  const rows = Object.entries(agendaBuckets).flatMap(([key, label]) => {
+    const value = counts.get(key);
+    return value ? [{ key, label, value }] : [];
+  });
+  const filterStatus = element('p', 'subject agenda-filter-status');
+  filterStatus.setAttribute('role', 'status');
+  filterStatus.hidden = true;
+
+  function filterTasks() {
+    let matching = 0;
+    for (const block of groups.children) {
+      const cards = block.querySelectorAll('.agenda-card');
+      for (const card of cards) {
+        card.hidden = Boolean((day && card.dataset.day !== day) || (bucket && block.dataset.bucket !== bucket));
+      }
+      const visible = block.querySelectorAll('.agenda-card:not([hidden])').length;
+      matching += visible;
+      block.hidden = !visible;
+      block.querySelector('summary').textContent = `${block.dataset.label} · ${visible}`;
+      if ((day || bucket) && visible) block.open = true;
+    }
+    filterStatus.hidden = !day && !bucket;
+    filterStatus.textContent = matching ? `Заданий по фильтру: ${matching}` : 'По выбранным фильтрам заданий нет.';
+  }
+  if (items.length) content.append(weekChart(items, selected => {
+    day = selected;
+    filterTasks();
+  }));
+  content.append(actions);
+  if (rows.length) {
+    const chart = chartCard('Статусы заданий');
+    const reset = button('Сбросить статус', () => selectBucket(null), 'chart-status-reset');
+    reset.hidden = true;
+    const bars = chartBars(rows, items.length, key => selectBucket(bucket === key ? null : key));
+    function selectBucket(key) {
+      bucket = key;
+      if (!bucket && document.activeElement === reset) bars.querySelector('button[aria-pressed="true"]')?.focus();
+      reset.hidden = !bucket;
+      for (const control of bars.querySelectorAll('button')) {
+        control.setAttribute('aria-pressed', String(control.dataset.key === bucket));
+      }
+      filterTasks();
+    }
+    chart.append(bars, reset);
+    content.append(chart, filterStatus);
+  }
+  const settings = element('details', 'student-group');
+  settings.append(element('summary', '', 'Сводка и напоминания'));
+  settings.addEventListener('toggle', async () => {
+    if (!settings.open || settings.querySelector('form')) return;
+    const form = element('form', 'card student-form');
+    settings.append(form);
+    try {
+      const data = await api('/api/notices');
+      const digest = input(form, 'Час утренней сводки по Москве (−1 — выключить)', 'digest_hour', 'number', data.digest_hour);
+      const start = input(form, 'Тихие часы с', 'quiet_start', 'number', data.quiet_start);
+      const end = input(form, 'Тихие часы до', 'quiet_end', 'number', data.quiet_end);
+      for (const field of [digest, start, end]) { field.required = true; field.min = field === digest ? '-1' : '0'; field.max = '23'; }
+      const reminders = input(form, 'Напоминать о сдаче в ближайшие сутки', 'reminders', 'checkbox');
+      reminders.checked = Boolean(data.reminders);
+      submit(form, 'Сохранить настройки', async () => {
+        await api('/api/notices', { body: { digest_hour: Number(digest.value), quiet_start: Number(start.value),
+          quiet_end: Number(end.value), reminders: reminders.checked } });
+        return 'Настройки сохранены.';
+      });
+    } catch (error) {
+      form.replaceWith(element('p', 'student-message', error.message));
+    }
+  });
+  if (!items.length) notice('Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.');
+  for (const [key, label] of Object.entries(agendaBuckets)) {
+    const tasks = items.filter((item) => item.bucket === key);
+    if (!tasks.length) continue;
+    const block = element('details', 'student-group');
+    block.dataset.bucket = key;
+    block.dataset.label = label;
+    block.open = key !== 'done';
+    block.append(element('summary', '', `${label} · ${tasks.length}`));
+    const list = element('ul', 'list');
+    for (const item of tasks) {
+      const card = element('li', 'card agenda-card');
+      card.dataset.day = dueDay(item) || '';
+      card.append(element('p', 'subject', item.subject), element('h2', '', item.title),
+        element('p', 'deadline', item.deadline_label));
+      if (item.last_success) card.append(element('p', 'subject',
+        `${item.update_failed ? 'Сбой обновления. Последние данные' : 'Проверено'} · ${moscowTime.format(new Date(item.last_success))}`));
+      if (item.deadline_conflict) {
+        const message = element('p', 'student-message',
+          'Срок источника — ' + displayDate(item.source_deadline) + '. Твой срок — ' + displayDate(item.deadline) + '.');
+        message.setAttribute('role', 'status');
+        const choices = element('div', 'student-actions');
+        card.append(message, choices);
+        for (const [choice, label] of [['source', 'Принять срок источника'], ['keep', 'Оставить мою дату']]) {
+          choices.append(button(label, async () => {
+            for (const control of choices.children) control.disabled = true;
+            try {
+              await api('/api/items/' + encodeURIComponent(item.id) + '/deadline', { body: { choice, version: item.version } });
+              if (card.isConnected) await render();
+            } catch (error) {
+              message.textContent = error.message;
+              if (error.status === 409) choices.replaceChildren(button('Обновить карточку', () => render()));
+              else for (const control of choices.children) control.disabled = false;
+            }
+          }));
+        }
+      } else if (item.source_conflict) card.append(element('p', 'student-message', 'Источник обновился после твоего уточнения.'));
+      if (item.requirements) card.append(element('p', 'student-text', item.requirements));
+      const link = sourceLink(item.url, item.title);
+      if (link) card.append(link);
+      const controls = element('div', 'student-actions');
+      const status = element('p', 'student-message');
+      status.setAttribute('role', 'status');
+      controls.append(button(item.completed_at ? 'Открыть снова' : 'Выполнено', async (event) => {
+        event.currentTarget.disabled = true;
+        const control = event.currentTarget;
+        try {
+          await api(`/api/items/${item.id}/status`, { body: { done: !item.completed_at } });
+          if (card.isConnected) render(true);
+        } catch (error) {
+          status.textContent = error.message;
+          control.disabled = false;
+        }
+      }), button('Уточнить', () => openTab('inbox', item)),
+      button('Почему такой срок?', () => openTab('assistant', item, 'Почему у задания такой срок?')));
+      card.append(controls, status);
+      list.append(card);
+    }
+    block.append(list);
+    groups.append(block);
+  }
+  content.append(groups, settings);
+  if (changes.length) content.append(element('h2', '', 'Последние изменения'), changeList(changes));
+}
+
+function showPlan() {
+  let dialog = content.querySelector('dialog');
+  if (dialog) { dialog.showModal(); return; }
+  dialog = element('dialog', 'card student-plan');
+  dialog.setAttribute('aria-label', 'План на неделю');
+  const form = element('form', 'student-form');
+  form.append(element('h2', '', 'План на неделю'), element('p', 'subject',
+    'Добавь свободные окна на ближайшие семь дней. Время московское.'));
+  const fields = element('div', 'student-form');
+  const windows = [];
+  const addWindow = () => {
+    const span = element('fieldset');
+    span.append(element('legend', '', 'Свободное окно'));
+    const start = input(span, 'Начало', 'start', 'datetime-local');
+    const end = input(span, 'Конец', 'end', 'datetime-local');
+    start.required = end.required = true;
+    windows.push({ span, start, end });
+    span.append(button('Убрать окно', () => span.remove()));
+    fields.append(span);
+  };
+  form.append(fields, button('Добавить окно', addWindow));
+  addWindow();
+  const output = element('div', 'student-text');
+  output.setAttribute('aria-live', 'polite');
+  submit(form, 'Составить план', async () => {
+    const result = await api('/api/plan', { body: { windows: windows.filter((row) => row.span.isConnected)
+      .map(({ start, end }) => ({ start: start.value, end: end.value })) } });
+    output.replaceChildren();
+    if (result.blocks.length) {
+      const minutesByDay = new Map();
+      for (const block of result.blocks) {
+        const start = new Date(block.start);
+        const day = moscowDate.format(start);
+        const endDay = moscowDate.format(new Date(block.end));
+        const minutes = day === endDay ? block.minutes : Math.round((Date.parse(endDay + 'T00:00:00+03:00') - start) / 60000);
+        minutesByDay.set(day, (minutesByDay.get(day) ?? 0) + minutes);
+        if (minutes < block.minutes) {
+          minutesByDay.set(endDay, (minutesByDay.get(endDay) ?? 0) + block.minutes - minutes);
+        }
+      }
+      const rows = [...minutesByDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, minutes]) => ({
+        label: calendarDay.format(new Date(day + 'T00:00:00Z')), value: minutes, display: `${minutes} мин`,
+      }));
+      const total = rows.reduce((sum, row) => sum + row.value, 0);
+      const chart = chartCard('Запланировано по дням', `Всего ${total} мин · МСК`);
+      chart.append(chartBars(rows, Math.max(...minutesByDay.values())));
+      output.append(chart);
+    }
+    for (const block of result.blocks) output.append(element('p', '',
+      `${moscowTime.format(new Date(block.start))} · ${block.minutes} мин · ${block.title} · ${block.reason}`));
+    for (const item of result.unplanned) output.append(element('p', 'subject',
+      `${item.title} · ${item.remaining == null ? 'укажи длительность' : `не помещается ${item.remaining} мин`}`));
+    if (!result.blocks.length && !result.unplanned.length) output.append(element('p', '', 'Открытых заданий нет.'));
+  });
+  dialog.append(form, output, button('Закрыть', () => dialog.close()));
+  content.append(dialog);
+  dialog.showModal();
+}
+
+function showInbox({ items, ai_enabled, spend }) {
+  const target = selectedItem;
+  heading('Входящие');
+  const form = element('form', 'card student-form');
+  content.append(form);
+  if (target) form.append(element('p', 'subject', `Уточнение для «${target.title}»`));
+  const title = input(form, 'Название', 'title', 'text', target?.title);
+  const course = input(form, 'Предмет', 'subject', 'text', target?.subject);
+  const due = input(form, 'Срок', 'deadline', 'date', target?.deadline?.slice(0, 10));
+  const duration = input(form, 'Длительность в минутах', 'duration', 'number', target?.duration);
+  duration.min = '1';
+  duration.max = '600';
+  const requirements = input(form, 'Условие', 'requirements', 'textarea', target?.requirements);
+  const dateValue = () => target?.deadline?.slice(0, 10) === due.value ? target.deadline.slice(0, 16) : due.value;
+  const requestId = crypto.randomUUID();
+  submit(form, 'Сохранить вручную', async () => {
+    await api('/api/imports', { body: { mode: 'manual', request_id: requestId, target_id: target?.id,
+      version: target?.version, title: title.value, subject: course.value, deadline: dateValue(),
+      requirements: requirements.value, duration: duration.value ? Number(duration.value) : null } });
+    if (form.isConnected) openTab('today');
+  });
+  const library = element('details', 'student-group');
+  library.append(element('summary', '', 'Учебные материалы'));
+  const material = element('form', 'card student-form');
+  const materialTitle = input(material, 'Название материала', 'title');
+  const materialSubject = input(material, 'Предмет', 'subject', 'text', target?.subject);
+  const materialUrl = input(material, 'Ссылка на источник', 'url', 'url');
+  const materialText = input(material, 'Текст материала', 'text', 'textarea');
+  for (const field of [materialTitle, materialSubject, materialText]) field.required = true;
+  const pageNumber = addPdfPreview(material, materialText);
+  submit(material, 'Сохранить материал', async () => {
+    await api('/api/materials', { body: { title: materialTitle.value, subject: materialSubject.value,
+      url: materialUrl.value, text: materialText.value, page: pageNumber() } });
+    return 'Материал сохранён. Его можно найти через «Спросить».';
+  });
+  library.append(material, button('Найти материал', () => openTab('assistant', null, 'Найди материалы по ')));
+  content.append(library);
+  if (ai_enabled) {
+    const extract = element('form', 'card student-form');
+    extract.append(element('h2', '', 'Разобрать заметку'));
+    const subjectName = input(extract, 'Предмет', 'subject', 'text', target?.subject);
+    subjectName.required = true;
+    const note = input(extract, 'Текст заметки', 'text', 'textarea');
+    note.required = true;
+    const reference = input(extract, 'Дата объявления', 'reference_date', 'date');
+    const getPage = addPdfPreview(extract, note);
+    extract.append(element('p', 'subject', 'Для разбора текст заметки отправляется в OpenAI.'));
+    submit(extract, 'Предложить изменение', async () => {
+      const result = await api('/api/imports', { body: { mode: 'extract', target_id: target?.id,
+        subject: subjectName.value, text: note.value, reference_date: reference.value, page: getPage() } });
+      if (!result.decision && extract.isConnected) render(true);
+      return result.decision === 'reject' ? 'Этот вариант уже отклонён.' : 'Предложение готово.';
+    });
+    content.append(extract, element('p', 'subject', `AI за месяц · импорт $${(spend.import || 0).toFixed(3)} · вопросы $${(spend.assistant || 0).toFixed(3)}`));
+  }
+  for (const item of items) {
+    const review = element('form', 'card student-form');
+    review.append(element('h2', '', item.target_id ? 'Предложено уточнение' : 'Предложено задание'),
+      element('blockquote', 'student-text', item.evidence));
+    const source = sourceLink(item.fields.url, item.fields.title || 'Объявление');
+    if (source) review.append(source);
+    const edits = {};
+    for (const [name, caption] of Object.entries({ title: 'Название', subject: 'Предмет', deadline: 'Срок', requirements: 'Условие' })) {
+      if (name in item.fields || name === 'deadline') {
+        const time = name === 'deadline' && item.fields.deadline?.length > 10;
+        const kind = name === 'deadline' ? (time ? 'datetime-local' : 'date') : name === 'requirements' ? 'textarea' : 'text';
+        edits[name] = input(review, caption, name, kind, time ? item.fields.deadline.slice(0, 16) : item.fields[name]);
+      }
+    }
+    const reject = button('Отклонить', async () => {
+      try {
+        await api(`/api/proposals/${item.id}/decision`, { body: { decision: 'reject' } });
+        if (review.isConnected) render(true);
+      } catch (error) { review.querySelector('[role=status]').textContent = error.message; }
+    });
+    review.append(reject);
+    submit(review, 'Принять', async () => {
+      const body = { decision: 'accept' };
+      for (const [name, field] of Object.entries(edits)) {
+        if (name !== 'deadline' || field.value || 'deadline' in item.fields) body[name] = field.value;
+      }
+      await api(`/api/proposals/${item.id}/decision`, { body });
+      if (review.isConnected) openTab('today');
+    });
+    content.append(review);
+  }
+}
+
+function addPdfPreview(form, text) {
+  const file = input(form, 'PDF до 1 МБ', 'pdf', 'file');
+  file.accept = 'application/pdf,.pdf';
+  const page = input(form, 'Страница PDF', 'page', 'number', '1');
+  page.min = '1';
+  page.max = '100';
+  const info = element('p', 'student-message');
+  info.setAttribute('role', 'status');
+  let preview;
+  form.append(button('Загрузить текст страницы', async () => {
+    if (!file.files[0]) { info.textContent = 'Выбери PDF.'; return; }
+    try {
+      preview = await api(`/api/imports/preview?page=${encodeURIComponent(page.value)}`, { body: file.files[0], pdf: true });
+      text.value = preview.text;
+      info.textContent = 'Текст страницы загружен. Оставь нужный фрагмент.';
+    } catch (error) { info.textContent = error.message; }
+  }), info);
+  return () => preview?.text.includes(text.value.trim()) ? preview.page : undefined;
+}
+
+function renderAnswer(container, result) {
+  const body = element('div', 'answer-markdown');
+  if (result.answer_html) body.innerHTML = result.answer_html;
+  else {
+    body.classList.add('student-text');
+    body.textContent = result.answer;
+  }
+  for (const table of body.querySelectorAll('table')) {
+    const scroll = element('div', 'answer-table');
+    table.before(scroll);
+    scroll.append(table);
+  }
+  container.replaceChildren(body);
+}
+
+function expandableResult(label, load) {
+  const details = element('details', 'student-group');
+  details.append(element('summary', '', label));
+  const body = element('div', 'student-text');
+  body.setAttribute('aria-live', 'polite');
+  details.append(body);
+  let loaded = false;
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loaded) return;
+    loaded = true;
+    body.textContent = 'Загрузка…';
+    try { body.replaceChildren(...await load()); }
+    catch (error) { body.textContent = error.message; loaded = false; }
+  });
+  return details;
+}
+
+function materialResult(source) {
+  return expandableResult('Открыть материал «' + source.title + '»', async () => {
+    const item = await api('/api/materials/' + encodeURIComponent(source.material_id));
+    const meta = item.subject + (item.page ? ' · стр. ' + item.page : '');
+    const nodes = [element('p', 'subject', meta), element('p', 'student-text', item.body)];
+    const link = sourceLink(item.url, 'Источник');
+    if (link) nodes.push(link);
+    return nodes;
+  });
+}
+
+function assistantAnswer(result) {
+  const response = element('div', 'card student-answer');
+  renderAnswer(response, result);
+  for (const source of result.sources || []) {
+    if (source.material_id) {
+      response.append(materialResult(source));
+    } else {
+      const link = sourceLink(source.url, source.title);
+      if (link) {
+        link.textContent = source.title || 'Источник ↗';
+        link.setAttribute('aria-label', link.textContent);
+        response.append(link);
+      }
+    }
+  }
+  return response;
+}
+
+async function sendChatTurn(turn) {
+  const conversation = chat;
+  if (turn.pending) return;
+  turn.pending = true;
+  turn.error = null;
+  render();
+  try {
+    const result = await api('/api/assistant', { body: turn.body });
+    if (!result.answer && !result.answer_html) throw new Error('Ответ не получен.');
+    turn.result = result;
+    conversation.id = result.conversation_id || null;
+  } catch (error) {
+    turn.error = error;
+  } finally {
+    turn.pending = false;
+    if (chat === conversation && tab === 'assistant') {
+      const active = document.activeElement;
+      const editing = active?.name === 'question';
+      const selection = editing && [active.selectionStart, active.selectionEnd];
+      await render();
+      if (editing && chat === conversation && tab === 'assistant') {
+        const input = content.querySelector('textarea[name="question"]');
+        input?.focus({ preventScroll: true });
+        input?.setSelectionRange(...selection);
+      }
+    }
+  }
+}
+
+function showAssistant() {
+  heading('Спросить');
+  const { turns, item, course } = chat;
+  const last = turns.at(-1);
+  const expired = last?.error?.status === 410;
+  if (!expired && (turns.length || item || course || chat.draft)) {
+    content.append(button('Новый разговор', () => {
+      chat = newChat();
+      render(true);
+    }));
+  }
+  const log = element('div', 'chat-log');
+  log.setAttribute('role', 'log');
+  log.setAttribute('aria-label', 'Разговор');
+  content.append(log);
+  const ask = text => {
+    if (!text.trim() || last?.pending || expired) return;
+    if (last?.error && last.body.question === text.trim() && last.body.reasoning === chat.detailed) {
+      chat.draft = '';
+      sendChatTurn(last);
+      return;
+    }
+    const turn = { body: { question: text.trim(), request_id: crypto.randomUUID(),
+      conversation_id: chat.id || undefined, reasoning: chat.detailed,
+      ...(!chat.id && { item_id: item?.id, course: course?.course || item?.course }) } };
+    turns.push(turn);
+    chat.draft = '';
+    sendChatTurn(turn);
+  };
+  for (const turn of turns) {
+    log.append(element('p', 'chat-question student-text', turn.body.question));
+    if (turn.result) {
+      const response = assistantAnswer(turn.result);
+      const choices = turn === last && chat.id && turn.result.choices;
+      if (Array.isArray(choices) && choices.length) {
+        const actions = element('div', 'student-actions');
+        for (const choice of choices) actions.append(button(choice, () => ask(choice)));
+        response.append(actions);
+      }
+      log.append(response);
+    } else if (turn.pending) {
+      log.append(element('p', 'student-message', 'Готовлю ответ…'));
+    } else if (turn.error) {
+      const message = expired && turn === last ? 'Время разговора истекло. Начни новый разговор с этим вопросом.'
+        : turn.error.status ? turn.error.message : 'Не удалось получить ответ. Проверь соединение и повтори запрос.';
+      log.append(element('p', 'student-message', message));
+      if (turn === last) {
+        if (expired) log.append(button('Новый разговор', () => {
+          chat = newChat(turn.body.question);
+          render(true);
+        }));
+        else log.append(button('Повторить запрос', () => sendChatTurn(turn)));
+      }
+    }
+  }
+  if (expired) return;
+  const form = element('form', 'card student-form');
+  if (!chat.id && (item || course)) {
+    form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` : course.title));
+  }
+  const question = input(form, 'Вопрос', 'question', 'textarea', chat.draft);
+  question.required = true;
+  question.maxLength = 2000;
+  question.addEventListener('input', () => { chat.draft = question.value; });
+  const reasoning = input(form, 'Подробный учебный разбор', 'reasoning', 'checkbox');
+  reasoning.checked = chat.detailed;
+  reasoning.addEventListener('change', () => { chat.detailed = reasoning.checked; });
+  form.append(element('p', 'subject', 'Для ответа OpenAI может получить твой вопрос, подходящие задания, фрагменты конспектов и записи о прошлых ошибках. Оценки и прогнозы рассчитываются локально. Подробный разбор также разрешает передать выбранные оценки по одному предмету.'));
+  const send = element('button', 'action', 'Получить ответ');
+  send.type = 'submit';
+  send.disabled = Boolean(last?.pending);
+  form.append(send);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!send.disabled && form.isConnected) ask(question.value);
+  });
+  content.append(form);
+}
+
+function showTutor({ topics, ai_enabled }) {
+  heading('Подготовка');
+  const form = element('form', 'card student-form');
+  const course = input(form, 'Предмет', 'subject');
+  const topic = input(form, 'Тема', 'topic');
+  course.required = topic.required = true;
+  const response = element('div', 'student-answer');
+  response.setAttribute('aria-live', 'polite');
+  if (ai_enabled) {
+    const excerpt = input(form, 'Выбранный фрагмент курса', 'excerpt', 'textarea');
+    const work = input(form, 'Задание и моё решение для разбора', 'work', 'textarea');
+    form.append(element('p', 'subject', 'Для разбора OpenAI получает тему, выбранный материал и твоё решение.'));
+    submit(form, 'Получить задания или разбор', async () => {
+      const result = await api('/api/tutor', { body: { mode: work.value.trim() ? 'feedback' : 'diagnostic',
+        subject: course.value, topic: topic.value, excerpt: excerpt.value, work: work.value } });
+      renderAnswer(response, result);
+    });
+  }
+  const mistake = input(form, 'Что нужно повторить', 'mistake', 'textarea');
+  const resultText = element('p', 'student-message');
+  resultText.setAttribute('role', 'status');
+  const outcomes = element('div', 'student-actions');
+  for (const [label, result] of [['Освоено', 'ready'], ['Нужна практика', 'practice']]) {
+    outcomes.append(button(label, async () => {
+      if (!form.reportValidity()) return;
+      for (const control of outcomes.children) control.disabled = true;
+      try {
+        const attempt = await api('/api/tutor', { body: { mode: 'record', result, subject: course.value,
+          topic: topic.value, mistake: mistake.value } });
+        if (!form.isConnected) return;
+        await render();
+        if (tab === 'tutor') notice('Попытка записана. Повторить ' + displayDate(attempt.review_on) + '.');
+      } catch (error) {
+        resultText.textContent = error.message;
+        for (const control of outcomes.children) control.disabled = false;
+      }
+    }));
+  }
+  form.append(outcomes, resultText);
+  content.append(form, response);
+  if (topics.length) content.append(element('h2', '', 'Темы для повторения'));
+  for (const entry of topics) {
+    const card = element('div', 'card');
+    card.append(button(`${entry.subject} · ${entry.topic}`, () => {
+      course.value = entry.subject; topic.value = entry.topic; mistake.value = entry.mistake;
+      topic.focus();
+    }), element('p', 'subject', `Повторить ${displayDate(entry.review_on)}`));
+    card.append(expandableResult('Журнал попыток', async () => {
+      const query = new URLSearchParams({ subject: entry.subject, topic: entry.topic });
+      const { attempts } = await api('/api/tutor/attempts?' + query);
+      return attempts.map(attempt => element('p', 'student-text', [
+        displayDate(attempt.tried_at), attempt.result === 'ready' ? 'Освоено' : 'Нужна практика',
+        attempt.mistake, 'Повторить ' + displayDate(attempt.review_on),
+      ].filter(Boolean).join(' · ')));
+    }));
+    content.append(card);
+  }
+}
+
+async function render(focus = false) {
+  request?.abort();
+  const current = new AbortController();
+  request = current;
+  for (const control of tabs) control.setAttribute('aria-pressed', String(control.dataset.tab === tab));
+  if (tab === 'grades' && subject) telegram?.BackButton?.show();
+  else telegram?.BackButton?.hide();
+  content.replaceChildren();
+  content.setAttribute('aria-busy', 'true');
+
+  let timeout;
+  try {
+    if (!telegram?.initData) {
+      notice('Открой Mini App из личного чата с ботом командой /app.');
+      return;
+    }
+    if (!apiBaseUrl) {
+      notice('Адрес локального API ещё не настроен. Данные доступны в чате с ботом.');
+      return;
+    }
+    const paths = { today: '/api/agenda', homework: '/api/homework', inbox: '/api/proposals', tutor: '/api/tutor' };
+    const path = tab === 'grades' ? (section ? `/api/grades/${encodeURIComponent(section.id)}` : subject ? null : '/api/grades') : paths[tab];
+    let data;
+    if (path) {
+      notice('Загрузка…');
+      timeout = setTimeout(() => current.abort(), 8000);
+      data = await api(path, { signal: current.signal });
+    }
+    if (current !== request) return;
+    content.replaceChildren();
+    if (tab === 'homework') showHomework(data);
+    else if (tab === 'today') showToday(data);
+    else if (tab === 'inbox') showInbox(data);
+    else if (tab === 'assistant') showAssistant();
+    else if (tab === 'tutor') showTutor(data);
+    else showGrades(data);
+    if (focus) content.querySelector('h1')?.focus();
+  } catch (error) {
+    if (current !== request) return;
+    content.replaceChildren();
+    if (error.status === 401) {
+      notice('Срок входа истёк. Закрой Mini App и открой её снова из чата.');
+    } else if (error.status === 403) {
+      notice('Mini App доступна владельцу этого бота.');
+    } else if (error.status === 404 && section) {
+      notice('Раздел ведомости больше недоступен.', 'К предметам', () => {
+        subject = section = null;
+        render(true);
+      });
+    } else {
+      notice('Локальный бот недоступен. Проверь, что бот и Cloudflare Tunnel запущены.', 'Повторить', () => render());
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (current === request) content.setAttribute('aria-busy', 'false');
+  }
+}
+
+for (const control of tabs) {
+  control.addEventListener('click', () => openTab(control.dataset.tab));
+}
+telegram?.BackButton?.onClick(back);
+telegram?.ready();
+telegram?.expand();
+render();

@@ -1,0 +1,13 @@
+{
+  "confirmed": false,
+  "course": "cpp",
+  "term": "Пример 60/40",
+  "source": "https://example.test/grading",
+  "scale": 10,
+  "rounding": "none",
+  "blocked_cap": 3,
+  "components": [
+    {"id": "current", "name": "Текущий балл", "weight": "0.6", "maximum": 10, "step": 1},
+    {"id": "exam", "name": "Экзамен", "weight": "0.4", "maximum": 10, "minimum": 4, "step": 1}
+  ]
+}

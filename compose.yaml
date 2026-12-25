@@ -1,0 +1,24 @@
+services:
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AUTOPARSER_SOURCES: /config/sources.json
+      AUTOPARSER_DB: /data/autoparser-v2.sqlite3
+      OAUTH_HTTP_HOST: 0.0.0.0
+      OAUTH_HTTP_PORT: ${OAUTH_HTTP_PORT:-${OAUTH_HOST_PORT:-8080}}
+      MINIAPP_API_HOST: 0.0.0.0
+      MINIAPP_API_PORT: ${MINIAPP_API_PORT:-8081}
+    volumes:
+      - data:/data
+      - ./config:/config:ro
+    ports:
+      - "127.0.0.1:${OAUTH_HTTP_PORT:-${OAUTH_HOST_PORT:-8080}}:${OAUTH_HTTP_PORT:-${OAUTH_HOST_PORT:-8080}}"
+      - "127.0.0.1:${MINIAPP_API_PORT:-8081}:${MINIAPP_API_PORT:-8081}"
+
+volumes:
+  data:

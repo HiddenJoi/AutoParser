@@ -1,0 +1,141 @@
+{
+  "grade_sheets": [
+    {
+      "id": "english-262-1",
+      "spreadsheet": "REPLACE_WITH_SPREADSHEET_ID",
+      "course": "english",
+      "audience": "262-1",
+      "student_column": "Student",
+      "group_column": "Group",
+      "sections": [
+        {
+          "id": "tests",
+          "section": "Тесты",
+          "range": "'Tests'!1:29",
+          "header_row": 10,
+          "anchors": {
+            "B10": "Student",
+            "D10": "Group",
+            "I10": "Grade",
+            "C8": "Date -->"
+          },
+          "metrics": [
+            {
+              "id": "points",
+              "title": "Баллы за тесты",
+              "column": "@F",
+              "max_cell": "F28"
+            },
+            { "id": "grade", "title": "Оценка за тесты", "column": "@I" }
+          ],
+          "bands": [
+            {
+              "id": "test",
+              "from_column": "J",
+              "heading_row": 8,
+              "heading_pattern": "\\d{1,2}[./]\\d{1,2}[./](?:20)?\\d{2}",
+              "details_row": 29,
+              "maximum_row": 28
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "economics",
+      "spreadsheet": "REPLACE_WITH_SPREADSHEET_ID",
+      "course": "economics",
+      "student_column": "Student",
+      "group_column": "Group",
+      "group_block_column": "@A",
+      "sections": [
+        {
+          "id": "attendance",
+          "section": "Посещаемость и активность",
+          "range": "'Attendance'!A1:AT250",
+          "header_row": 5,
+          "anchors": {
+            "A5": "Group",
+            "B5": "Student",
+            "C3": "Seminar 1",
+            "C5": "List",
+            "D5": "Chat",
+            "E5": "Activity",
+            "U3": "Total Points",
+            "X3": "Seminar 1",
+            "AP3": "Lecture 1",
+            "AP5": "List"
+          },
+          "metrics": [
+            { "id": "block1-seminar1-list", "title": "Блок 1 · семинар 1 · отметка в списке", "status_column": "@C" },
+            { "id": "block1-seminar1-chat", "title": "Блок 1 · семинар 1 · отметка в чате", "status_column": "@D" },
+            { "id": "block1-seminar1-activity", "title": "Блок 1 · семинар 1 · активность", "column": "@E" },
+            { "id": "block1-seminar2-list", "title": "Блок 1 · семинар 2 · отметка в списке", "status_column": "@F" },
+            { "id": "block1-seminar2-chat", "title": "Блок 1 · семинар 2 · отметка в чате", "status_column": "@G" },
+            { "id": "block1-seminar2-activity", "title": "Блок 1 · семинар 2 · активность", "column": "@H" },
+            { "id": "block1-seminar3-list", "title": "Блок 1 · семинар 3 · отметка в списке", "status_column": "@I" },
+            { "id": "block1-seminar3-chat", "title": "Блок 1 · семинар 3 · отметка в чате", "status_column": "@J" },
+            { "id": "block1-seminar3-activity", "title": "Блок 1 · семинар 3 · активность", "column": "@K" },
+            { "id": "block1-seminar4-list", "title": "Блок 1 · семинар 4 · отметка в списке", "status_column": "@L" },
+            { "id": "block1-seminar4-chat", "title": "Блок 1 · семинар 4 · отметка в чате", "status_column": "@M" },
+            { "id": "block1-seminar4-activity", "title": "Блок 1 · семинар 4 · активность", "column": "@N" },
+            { "id": "block1-seminar5-list", "title": "Блок 1 · семинар 5 · отметка в списке", "status_column": "@O" },
+            { "id": "block1-seminar5-chat", "title": "Блок 1 · семинар 5 · отметка в чате", "status_column": "@P" },
+            { "id": "block1-seminar5-activity", "title": "Блок 1 · семинар 5 · активность", "column": "@Q" },
+            { "id": "block1-seminar6-list", "title": "Блок 1 · семинар 6 · отметка в списке", "status_column": "@R" },
+            { "id": "block1-seminar6-chat", "title": "Блок 1 · семинар 6 · отметка в чате", "status_column": "@S" },
+            { "id": "block1-seminar6-activity", "title": "Блок 1 · семинар 6 · активность", "column": "@T" },
+            { "id": "block2-seminar1-list", "title": "Блок 2 · семинар 1 · отметка в списке", "status_column": "@X" },
+            { "id": "block2-seminar1-chat", "title": "Блок 2 · семинар 1 · отметка в чате", "status_column": "@Y" },
+            { "id": "block2-seminar1-activity", "title": "Блок 2 · семинар 1 · активность", "column": "@Z" },
+            { "id": "block2-seminar2-list", "title": "Блок 2 · семинар 2 · отметка в списке", "status_column": "@AA" },
+            { "id": "block2-seminar2-chat", "title": "Блок 2 · семинар 2 · отметка в чате", "status_column": "@AB" },
+            { "id": "block2-seminar2-activity", "title": "Блок 2 · семинар 2 · активность", "column": "@AC" },
+            { "id": "block2-seminar3-list", "title": "Блок 2 · семинар 3 · отметка в списке", "status_column": "@AD" },
+            { "id": "block2-seminar3-chat", "title": "Блок 2 · семинар 3 · отметка в чате", "status_column": "@AE" },
+            { "id": "block2-seminar3-activity", "title": "Блок 2 · семинар 3 · активность", "column": "@AF" },
+            { "id": "block2-seminar4-list", "title": "Блок 2 · семинар 4 · отметка в списке", "status_column": "@AG" },
+            { "id": "block2-seminar4-chat", "title": "Блок 2 · семинар 4 · отметка в чате", "status_column": "@AH" },
+            { "id": "block2-seminar4-activity", "title": "Блок 2 · семинар 4 · активность", "column": "@AI" },
+            { "id": "block2-seminar5-list", "title": "Блок 2 · семинар 5 · отметка в списке", "status_column": "@AJ" },
+            { "id": "block2-seminar5-chat", "title": "Блок 2 · семинар 5 · отметка в чате", "status_column": "@AK" },
+            { "id": "block2-seminar5-activity", "title": "Блок 2 · семинар 5 · активность", "column": "@AL" },
+            { "id": "block2-seminar6-list", "title": "Блок 2 · семинар 6 · отметка в списке", "status_column": "@AM" },
+            { "id": "block2-seminar6-chat", "title": "Блок 2 · семинар 6 · отметка в чате", "status_column": "@AN" },
+            { "id": "block2-seminar6-activity", "title": "Блок 2 · семинар 6 · активность", "column": "@AO" },
+            { "id": "attendance-points", "title": "Сумма баллов за посещаемость · первый блок", "column": "@U" },
+            { "id": "lecture1", "title": "Лекция 1 · посещаемость", "status_column": "@AP" },
+            { "id": "lecture2", "title": "Лекция 2 · посещаемость", "status_column": "@AQ" },
+            { "id": "lecture3", "title": "Лекция 3 · посещаемость", "status_column": "@AR" },
+            { "id": "lecture4", "title": "Лекция 4 · посещаемость", "status_column": "@AS" },
+            { "id": "lecture5", "title": "Лекция 5 · посещаемость", "status_column": "@AT" }
+          ]
+        },
+        {
+          "id": "final",
+          "section": "Сводная оценка",
+          "range": "'Final Grade'!A1:Q250",
+          "header_row": 5,
+          "anchors": {
+            "A5": "Group",
+            "B5": "Student",
+            "C3": "Quizz AVG",
+            "H3": "Quiz AVG",
+            "J3": "Exam",
+            "N2": "Bonus LMS",
+            "O2": "Total Bonus",
+            "Q2": "Course Grade"
+          },
+          "metrics": [
+            { "id": "quiz-avg-1", "title": "Средний балл за квизы · первый блок", "column": "@C" },
+            { "id": "quiz-avg-2", "title": "Средний балл за квизы · второй блок", "column": "@H" },
+            { "id": "exam", "title": "Экзамен", "column": "@J" },
+            { "id": "bonus-lms", "title": "Бонусы LMS", "column": "@N" },
+            { "id": "total-bonus", "title": "Сумма бонусов", "column": "@O" },
+            { "id": "course-grade", "title": "Итоговая оценка", "column": "@Q", "course_final": true }
+          ]
+        }
+      ]
+    }
+  ]
+}

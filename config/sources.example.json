@@ -1,0 +1,35 @@
+{
+  "roster": [],
+  "assignment_sheets": [
+    {
+      "id": "assignment-dates",
+      "spreadsheet": "REPLACE_WITH_SPREADSHEET_ID",
+      "range": "'ДЗ'!A1:F500"
+    }
+  ],
+  "grade_sheets": [
+    {
+      "id": "discrete-262-example",
+      "spreadsheet": "REPLACE_WITH_SPREADSHEET_ID",
+      "range": "'262'!A1:F100",
+      "course": "discrete",
+      "audience": "262",
+      "student_column": "ID студента",
+      "metrics": [
+        {
+          "id": "hw2b",
+          "title": "HW2b",
+          "column": "HW2b",
+          "maximum": "10",
+          "status_column": "Статус HW2b"
+        },
+        {
+          "id": "module2-total",
+          "title": "Итог модуля 2",
+          "column": "Итог модуля 2",
+          "max_column": "Максимум модуля 2"
+        }
+      ]
+    }
+  ]
+}

@@ -7,9 +7,11 @@ from pathlib import Path
 if __package__:
     from .pad_audit import audit
     from .pad_check import HERE, QUESTIONS, check, snapshot_copy, stats
+    from .provider import MODEL, EvaluationError, Meter, evaluation_ai
 else:
     from pad_audit import audit
     from pad_check import HERE, QUESTIONS, check, snapshot_copy, stats
+    from provider import MODEL, EvaluationError, Meter, evaluation_ai
 
 from autoparser.catalog import GROUPS
 from autoparser.model import stamp
@@ -38,13 +40,19 @@ def save(directory, filename, report):
 
 
 async def main(args):
+    live = args.live
+    suffix = 'qwen' if live else 'local'
     db, sources, uid = snapshot_copy(args.database)
     try:
-        reports = {filename: await check(db, sources, uid, None, questions=path)
-                   for filename, path in (('pad-local.json', QUESTIONS),
-                                          ('pad-extended-local.json', HERE / 'pad_extended.json'))}
+        meter = Meter('local' if live else 'offline')
+        async with evaluation_ai(meter) as ai:
+            reports = {filename: await check(db, sources, uid, ai, questions=path, meter=meter)
+                       for filename, path in ((f'pad-{suffix}.json', QUESTIONS),
+                                              (f'pad-extended-{suffix}.json', HERE / 'pad_extended.json'))}
         groups = await audit(db, sources, uid)
         meta = aggregate_sources(db, uid)
+    except EvaluationError as exc:
+        raise SystemExit(str(exc)) from None
     finally:
         db.close()
     all_rows = [r for result in reports.values() for r in result['rows']]
@@ -52,13 +60,14 @@ async def main(args):
         raise SystemExit('Repeated question in the two fixed lists')
     total = stats(all_rows)
     accepted = bool(groups['passed'] and total['coverage_pct'] > 85 and total['unsupported'] == 0
-                    and total['max_usd'] <= .002 and all(r['passed'] for r in all_rows)
+                    and total['max_usd'] == 0 and not total['reserved'] and all(r['passed'] for r in all_rows)
                     and all(report['meets_automated_checks'] for report in reports.values()))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for filename, report in reports.items():
         save(args.output_dir, filename, report)
     save(args.output_dir, 'pad-groups.json', groups)
-    summary = dict(checked_at=stamp(), provider='local', total=total,
+    summary = dict(checked_at=stamp(), provider='local' if live else 'offline', model=MODEL if live else None,
+                   total=total,
                    checks_by_group_passed=groups['passed'], group_probes=groups['probes'],
                    sources=meta, question_reports=list(reports), meets_automated_checks=accepted)
     save(args.output_dir, 'pad-summary.json', summary)
@@ -72,5 +81,6 @@ async def main(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--database', type=Path)
+    cli.add_argument('--live', action='store_true', help='Use local Qwen3 4B Instruct for both question sets')
     cli.add_argument('--output-dir', type=Path, default=HERE.parent / '.test-data' / 'pad-results')
     raise SystemExit(asyncio.run(main(cli.parse_args())))

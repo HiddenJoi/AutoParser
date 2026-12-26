@@ -16,9 +16,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
 from aiohttp.test_utils import TestClient, TestServer
-from dotenv import load_dotenv
+from dotenv import dotenv_values
+
+if __package__:
+    from .provider import MODEL, EvaluationError, Meter, evaluation_ai
+else:
+    from provider import MODEL, EvaluationError, Meter, evaluation_ai
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -29,7 +33,6 @@ from autoparser.hse_api import make_study_api
 from autoparser.documents import clean_text
 from autoparser.model import MOSCOW, normalize, now_moscow, stamp
 from autoparser.store import Database
-from autoparser.student_ai import StudentAI
 from autoparser.study_data import SMART, recent
 
 QUESTIONS = HERE / 'pad_questions.json'
@@ -143,11 +146,13 @@ def stats(rows):
                 coverage_pct=round(100 * full / len(rows), 2),
                 including_partial_pct=round(100 * supported / len(rows), 2),
                 unsupported_pct=round(100 * (answered - supported) / answered, 2) if answered else None,
+                model_calls=sum(row['calls'] for row in rows),
+                reserved=sum(bool(row['reserved']) for row in rows),
                 max_usd=max(row['cost_usd'] for row in rows),
                 total_usd=round(sum(row['cost_usd'] for row in rows), 6))
 
 
-async def check(db, sources, uid, ai, show=False, questions=QUESTIONS):
+async def check(db, sources, uid, ai, show=False, questions=QUESTIONS, *, meter=None):
     if not db.user(uid) or db.user(uid)['audience'] != '262-1':
         raise SystemExit('This fixed evaluation requires the 262-1 fixture or owner snapshot.')
     raw = questions.read_bytes()
@@ -163,10 +168,14 @@ async def check(db, sources, uid, ai, show=False, questions=QUESTIONS):
             raise RuntimeError('Expected unauthenticated request to be denied')
 
         async def ask(question):
+            before = meter.calls if meter else 0
             result = await client.post('/api/assistant', headers=headers, json={'question': question})
             if result.status != 200:
                 raise RuntimeError(f'Assistant HTTP {result.status}')
-            return await result.json()
+            payload = await result.json()
+            if meter:
+                meter.verify_reply(payload, before)
+            return payload
 
         for i, case in enumerate(cases, 1):
             result = await ask(case[1])
@@ -199,17 +208,24 @@ async def check(db, sources, uid, ai, show=False, questions=QUESTIONS):
 
     total = stats(rows)
     topics = {topic: stats([r for r in rows if r['topic'] == topic]) for topic in Counter(r['topic'] for r in rows)}
-    return dict(checked_at=stamp(), provider='live' if ai else 'local', questions=questions.name,
+    return dict(checked_at=stamp(), provider='local' if ai else 'offline', model=MODEL if ai else None,
+                questions=questions.name,
                 questions_sha256=hashlib.sha256(raw).hexdigest(),
                 total=total, topics=topics, groups=groups, unauthorized_http=denied.status,
                 meets_automated_checks=(total['coverage_pct'] > 85 and not total['unsupported']
-                                         and total['max_usd'] <= .002 and all(g['passed'] for g in groups.values())),
+                                         and total['max_usd'] == 0 and not total['reserved']
+                                         and (ai is not None or not total['model_calls'])
+                                         and all(g['passed'] for g in groups.values())),
                 rows=rows)
 
 
 def snapshot_copy(path=None):
     """Keep evaluation traffic and conversation state out of the owner's database."""
-    load_dotenv(HERE.parent / '.env', interpolate=False)
+    config = dotenv_values(HERE.parent / '.env', interpolate=False)
+    for key in ('AUTOPARSER_DB', 'AUTOPARSER_SOURCES', 'TELEGRAM_OWNER_ID', 'HSE_SEMANTIC',
+                'HSE_MODEL_DIR', 'STUDENT_GRADING_POLICY'):
+        if config.get(key) is not None:
+            os.environ.setdefault(key, config[key])
     path = (path or database_path()).resolve()
     if not path.is_file():
         raise SystemExit('Run study-sync first.')
@@ -225,11 +241,11 @@ def snapshot_copy(path=None):
 async def main(args):
     db, sources, uid = snapshot_copy(args.database)
     try:
-        async with httpx.AsyncClient() as client:
-            ai = StudentAI.configured(client, db.connection) if args.live else None
-            if args.live and not ai:
-                raise SystemExit('Missing STUDENT_AI_API_KEY')
-            report = await check(db, sources, uid, ai, args.show_public, args.questions)
+        meter = Meter('local' if args.live else 'offline')
+        async with evaluation_ai(meter) as ai:
+            report = await check(db, sources, uid, ai, args.show_public, args.questions, meter=meter)
+    except EvaluationError as exc:
+        raise SystemExit(str(exc)) from None
     finally:
         db.close()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -246,5 +262,5 @@ if __name__ == '__main__':
     cli.add_argument('--output', type=Path, required=True)
     cli.add_argument('--questions', type=Path, default=QUESTIONS)
     cli.add_argument('--show-public', action='store_true')
-    cli.add_argument('--live', action='store_true', help='Enable capped OpenAI requests on owner questions')
+    cli.add_argument('--live', action='store_true', help='Use local Qwen3 4B Instruct on the read-only snapshot')
     raise SystemExit(asyncio.run(main(cli.parse_args())))

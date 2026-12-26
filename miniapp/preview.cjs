@@ -95,7 +95,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
     if (path === '/api/agenda') return json({ group, items, changes: [],
       active: workspace('/api/workspace/focus', {}, query).active });
     if (path === '/api/homework') return json({ group, items: open.filter(item => item.deadline) });
-    if (path === '/api/proposals') return json({ items: [], ai_enabled: false });
+    if (path === '/api/proposals') return json({ items: [], ai_enabled: false, ai_model: null });
     if (path === '/api/imports') {
       if (!body.title.trim()) throw new Error('Введи название задания.');
       const item = items.find(row => row.id === body.target_id);
@@ -128,7 +128,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
         row.topic === query.get('topic') && row.subject === query.get('subject')) });
     }
     if (path === '/api/tutor') {
-      if (!body.mode) return json({ topics: attempts, ai_enabled: false });
+      if (!body.mode) return json({ topics: attempts, ai_enabled: false, ai_model: null });
       attempts.unshift({ ...body, tried_at: today, review_on: day(2) });
       return json(attempts[0]);
     }
@@ -143,7 +143,8 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
       const entry = materials.find(row => row.id === path.split('/').pop());
       return json(entry);
     }
-    if (path === '/api/hse/status') return json({ catalog: courses, group, wiki: [], sources: [], documents: [] });
+    if (path === '/api/hse/status') return json({ catalog: courses, group, wiki: [], sources: [], documents: [],
+      ai_enabled: false, ai_model: null, local_model: localE5 ? 'intfloat/multilingual-e5-small' : null });
     if (path === '/api/hse/documents' && options.method === 'GET') return json({ documents: state.documents });
     if (path.startsWith('/api/hse/documents/') && path.endsWith('/forget')) {
       state.documents = state.documents.filter(doc => doc.id !== path.split('/')[4]);
@@ -162,7 +163,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
       const task = items.find(row => row.id === body.item_id) || open[0];
       const hint = task ? 'Ближайшая работа — «' + task.title + '». Срок сдачи — ' + task.deadline_label.toLowerCase() + '.' :
         'Открытых заданий нет.';
-      return json({ answer: 'Пример ответа без подключения к ИИ. ' + hint, sources: materials });
+      return json({ answer: hint, sources: materials, model: null, model_calls: 0 });
     }
     if (path === '/api/plan') {
       const blocks = [];

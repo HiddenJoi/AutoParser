@@ -379,7 +379,21 @@ main:not([data-view='today']) > .notice { width: 100%; margin-top: 1rem; }
 .student-field, .student-form { min-width: 0; }
 .document-list { display: grid; gap: .6rem; }
 .document-list .card { min-width: 0; overflow-wrap: anywhere; }
-.response-cost { margin: .7rem 0 0; font-size: .76rem; font-variant-numeric: tabular-nums; }
+.response-origin { margin: .65rem 0 0; color: var(--muted); font-size: .85rem; }
+.response-origin.model-answer { color: var(--accent); }
+.local-progress {
+  display: flex; align-items: center; gap: .55rem; min-width: 0;
+  color: var(--muted); font-size: .93rem; overflow-wrap: anywhere;
+}
+.local-progress::before {
+  content: ''; flex: none; width: .9rem; height: .9rem; border: 2px solid var(--border);
+  border-top-color: var(--accent); border-right-color: var(--accent); border-radius: 50%;
+}
+.local-elapsed { flex: none; color: var(--accent); font-variant-numeric: tabular-nums; }
+@keyframes local-progress-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: no-preference) {
+  .local-progress::before { animation: local-progress-spin 1.1s linear infinite; }
+}
 .question-examples { margin: 0 0 .8rem; }
 .student-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .md-inline, .md-display { max-width: 100%; white-space: normal; font-size: 1.07em; }

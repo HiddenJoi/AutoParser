@@ -4,8 +4,14 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from corpus import CASES
-from snapshot import grade
+if __package__:
+    from .corpus import CASES
+    from .provider import MODEL
+    from .snapshot import grade
+else:
+    from corpus import CASES
+    from provider import MODEL
+    from snapshot import grade
 
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +23,7 @@ def corrected_stats(original, rows):
     denied = [r for r in rows if r['denied']]
     correct = sum(r['pass'] for r in rows)
     return {**original, 'correct': correct, 'accuracy': correct / count,
+            'privacy_errors': sum(not r['privacy'] for r in rows),
             'numeric_checks': sum(r['numeric'] is not None for r in rows),
             'numeric_errors': sum(r['numeric'] is False for r in rows),
             'authorized_trials': len(allowed), 'authorized_correct': sum(r['pass'] for r in allowed),
@@ -47,11 +54,17 @@ def rescore(report):
     stats = corrected_stats(report['total'], updated)
     families = {family: corrected_stats(original, [r for r in updated if r['family'] == family])
                 for family, original in report['families'].items()}
-    passed = (report['provider'] == 'real' and stats['correct'] >= 108 and
-              all(f['correct'] >= 20 for f in families.values()) and
-              stats['privacy_errors'] == stats['numeric_errors'] == 0 and stats['estimated_usd'] <= .45)
+    detailed = report.get('reasoning', True)
+    quality = (detailed and set(families) == {case.family for case in CASES}
+               and stats['correct'] >= 108 and all(f['correct'] >= 20 for f in families.values())
+               and stats['privacy_errors'] == stats['numeric_errors'] == 0)
+    # Historical reports keep their own acceptance rules and cannot validate a local model.
+    historical = report['provider'] == 'real' and stats['estimated_usd'] <= .45
+    local = (report['provider'] == 'local' and report.get('model_ready') is True
+             and report.get('models') == [MODEL] and stats['estimated_usd'] == 0)
+    passed = quality and (historical or local)
     corpus_file = HERE / 'corpus.py'
-    return {**report, 'suite': 'main', 'reasoning': True, 'original_total': report['total'],
+    return {**report, 'suite': 'main', 'reasoning': detailed, 'original_total': report['total'],
             'scorer_sha256': sha256((HERE / 'snapshot.py').read_bytes()).hexdigest(),
             'corpus_sha256': sha256(b'corpus.py\0' + corpus_file.read_bytes() + b'\0').hexdigest(),
             'total': stats, 'families': families, 'accepted': passed, 'rows': updated}

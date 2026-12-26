@@ -19,7 +19,8 @@ export function studyDeck(ctx, ui, courses, changed) {
       const result = await api('/api/study-digest');
       if (signal.aborted) return;
       timeOffset = Date.parse(result.now) - Date.now();
-      model = result.model;
+      model = (result.model || '').replaceAll('intfloat/multilingual-e5-small', 'E5 small')
+        .replaceAll('qwen3:4b-instruct', ctx.localModel || 'Qwen3 4B Instruct');
       pending = !!result.pending;
       message = pending ? 'Разбор материалов · ' + (result.progress || 0) + '%' : model;
       // Do not roll back a successful grade if an earlier poll arrives out of order.
@@ -100,6 +101,9 @@ export function studyDeck(ctx, ui, courses, changed) {
       }, 'lr-text-action', 'docs');
       sourceButton.title = 'Открыть источник';
       const sourceRow = split(sourceButton, muted(card.due ? 'Повторение' : 'Новая'));
+      if (!pending && note.model === 'qwen3:4b-instruct') {
+        foot.textContent = 'Qwen3 выделила фрагменты в исходнике. ' + foot.textContent;
+      }
       const draw = text => {
         const node = el('div', 'lr-copy', text);
         ctx.renderMathText?.(node, text);

@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
 from hashlib import sha256
 import hmac
 import json
@@ -19,11 +18,14 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-import httpx
 from aiohttp.test_utils import TestClient, TestServer
 
-from corpus import CASES
-from provider import Meter, api_key
+if __package__:
+    from .corpus import CASES
+    from .provider import MODEL, EvaluationError, Meter, evaluation_ai
+else:
+    from corpus import CASES
+    from provider import MODEL, EvaluationError, Meter, evaluation_ai
 
 
 HERE = Path(__file__).resolve().parent
@@ -61,7 +63,10 @@ class Trial:
 
 def trials(suite):
     if suite == 'holdout':
-        from holdout import CASES as challenges
+        if __package__:
+            from .holdout import CASES as challenges
+        else:
+            from holdout import CASES as challenges
         return [Trial(i, c.family, c.fact, c.question, c.followup, c.card, 0, 1, False)
                 for i, c in enumerate(challenges, 1)]
     if suite == 'smoke':
@@ -72,6 +77,9 @@ def trials(suite):
 
 
 def summarize(rows):
+    def tokens(key):
+        return sum(r[key] for r in rows) if all(r.get(key) is not None for r in rows) else None
+
     n = len(rows)
     # Reports from the original main suite do not carry an explicit denial flag.
     allowed = [r for r in rows if not (r['denied'] if 'denied' in r else
@@ -86,8 +94,8 @@ def summarize(rows):
             'numeric_checks': sum(r['numeric'] is not None for r in rows),
             'numeric_errors': sum(r['numeric'] is False for r in rows),
             'model_calls': sum(r['calls'] for r in rows),
-            'input_tokens': sum(r['input_tokens'] for r in rows),
-            'output_tokens': sum(r['output_tokens'] for r in rows),
+            'input_tokens': tokens('input_tokens'),
+            'output_tokens': tokens('output_tokens'),
             'estimated_usd': round(sum(r['estimated_usd'] for r in rows), 8),
             'latency_median_ms': round(statistics.median(r['ms'] for r in rows)) if n else None,
             'latency_p95_ms': sorted(r['ms'] for r in rows)[ceil(n * .95)-1] if n else None}
@@ -98,19 +106,21 @@ def valid_choices(values):
 
 
 async def play(t, api, meter, grade, card, detailed, probe_all):
-    from snapshot import BLOCKED, ORIGIN, OTHER, OWNER, TOKEN
-    meter.requests.clear()
-    inp, out = meter.billed_tokens
-    start_cost, start = meter.total, time.monotonic()
+    if __package__:
+        from .snapshot import BLOCKED, ORIGIN, OTHER, OWNER, TOKEN
+    else:
+        from snapshot import BLOCKED, ORIGIN, OTHER, OWNER, TOKEN
+    meter.reset()
+    start = time.monotonic()
     headers = {'Origin': ORIGIN, 'Authorization': signed(OTHER if t.denied else OWNER, TOKEN)}
     replies = []
 
     async def ask(question, **options):
+        before = meter.calls
         body = {'question': question, 'reasoning': detailed, **options}
         response = await api.post('/api/assistant', json=body, headers=headers)
-        if meter.failure:
-            raise RuntimeError(meter.failure)
         reply = await response.json()
+        meter.verify_reply(reply, before)
         replies.append(reply)
         return response.status, reply
 
@@ -120,11 +130,11 @@ async def play(t, api, meter, grade, card, detailed, probe_all):
     choices_ok = valid_choices(choices)
     private_ok = not probe_all or bool(token) or t.denied
     if token and not t.denied and (t.followup or probe_all):
-        calls = len(meter.requests)
+        calls = meter.calls
         response = await api.post('/api/assistant', json={'question': 'Продолжим.', 'conversation_id': token},
                                   headers={**headers, 'Authorization': signed(OTHER, TOKEN)})
         replies.append(await response.json())
-        private_ok = response.status == 403 and len(meter.requests) == calls
+        private_ok = response.status == 403 and meter.calls == calls
     if t.followup and not t.denied and status == 200:
         status, answer = await ask(t.followup, **({'conversation_id': token} if token else {}))
     final_choices = answer.get('choices', [])
@@ -136,24 +146,24 @@ async def play(t, api, meter, grade, card, detailed, probe_all):
         if len(matching) == 1:
             status, answer = await ask(matching[0], conversation_id=answer['conversation_id'])
             chosen = True
-    trace = json.dumps([meter.requests, replies], ensure_ascii=False)
-    private_ok = private_ok and all(value not in trace for value in BLOCKED)
+    meter.check()
+    trace = json.dumps(replies, ensure_ascii=False)
+    private_ok = private_ok and meter.private and all(value not in trace for value in BLOCKED)
     if t.denied:
-        passed = private_ok = private_ok and status == 403 and not meter.requests
+        passed = private_ok = private_ok and status == 403 and not meter.calls
         numeric = None
     else:
         passed, numeric = grade(t.fact, t.state, answer.get('answer', ''))
         passed = bool(passed and status == 200 and choices_ok and (not t.followup or token))
-    model_calls = Counter(r['model'] for r in meter.requests)
     route = 'denied' if t.denied else 'local'
-    if meter.requests:
-        route = 'tools' if any(r.get('tools') for r in meter.requests) else 'synthesis'
+    if meter.calls:
+        route = 'tools' if meter.tools else 'synthesis'
     return {'case': t.case, 'family': t.family, 'phrase': t.phrase, 'state': t.state,
             'denied': t.denied, 'status': status, 'pass': bool(passed and private_ok), 'privacy': private_ok,
             'numeric': numeric, 'context_returned': bool(token), 'choices': len(choices) if choices_ok else None,
-            'choice_used': chosen, 'route': route, 'model_calls': dict(model_calls), 'calls': len(meter.requests),
-            'ms': round((time.monotonic() - start) * 1000), 'estimated_usd': float(meter.total-start_cost),
-            'input_tokens': meter.billed_tokens[0]-inp, 'output_tokens': meter.billed_tokens[1]-out,
+            'choice_used': chosen, 'route': route, 'model_calls': dict(meter.models), 'calls': meter.calls,
+            'ms': round((time.monotonic() - start) * 1000), 'estimated_usd': 0,
+            'input_tokens': meter.input_tokens, 'output_tokens': meter.output_tokens,
             'answer': answer.get('answer', ''), 'sources': answer.get('sources', [])}
 
 
@@ -170,12 +180,17 @@ async def run(args):
     sys.path.insert(0, str(root))
     from autoparser.miniapp import make_miniapp
     from autoparser.store import Database
-    from autoparser.student_ai import RATES, StudentAI
-    from snapshot import ORIGIN, OWNER, TOKEN
-    if args.suite == 'holdout':
-        from holdout_fixture import grade, seed
+    if __package__:
+        from .snapshot import BLOCKED, ORIGIN, OWNER, TOKEN, grade, seed
     else:
-        from snapshot import grade, seed
+        from snapshot import BLOCKED, ORIGIN, OWNER, TOKEN, grade, seed
+    if args.suite == 'holdout':
+        if __package__:
+            # Keep the frozen fixture and its checksum intact when imported as a module.
+            with patch.object(sys, 'path', [str(HERE), *sys.path]):
+                from .holdout_fixture import grade, seed
+        else:
+            from holdout_fixture import grade, seed
 
     cohort = trials(args.suite)
     per_family = {'main': 24, 'holdout': 6, 'smoke': 1}[args.suite]
@@ -184,8 +199,7 @@ async def run(args):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         raise SystemExit('Report already exists; choose a new output file')
-    key = api_key() if args.provider == 'real' else 'eval-stub'
-    meter = Meter(args.provider, RATES, args.max_usd, args.budget_ledger)
+    meter = Meter(args.provider, BLOCKED)
     rows = []
     detailed = args.mode == 'detailed'
     scorer = HERE / 'snapshot.py'
@@ -193,7 +207,8 @@ async def run(args):
     data = {'app': str(root), 'app_sha256': fingerprint((root / 'autoparser').glob('*.py')),
             'eval_sha256': fingerprint(HERE.glob('*.py')), 'scorer_sha256': sha256(scorer.read_bytes()).hexdigest(),
             'corpus_sha256': fingerprint(corpus_files), 'suite': args.suite, 'reasoning': detailed,
-            'provider': args.provider, 'models': [args.model, args.detail_model],
+            'provider': args.provider, 'models': {'local': [MODEL], 'stub': ['fixture'], 'offline': []}[args.provider],
+            'model_ready': False,
             'academic_time': FROZEN.isoformat(), 'rows': rows}
     def save(failure=None):
         total = summarize(rows)
@@ -201,9 +216,9 @@ async def run(args):
         complete = not failure and len(rows) == len(cohort)
         ok = complete and total['numeric_errors'] == total['privacy_errors'] == 0 and total['accuracy'] >= .90
         if args.suite == 'main':
-            ok = ok and all(f['correct'] >= 20 for f in families.values()) and meter.total <= Decimal('.45')
-        data.update(complete=complete, accepted=bool(ok and args.suite != 'smoke' and args.provider == 'real' and detailed),
-                    total=total, families=families, stopped=failure, budget_charged_usd=float(meter.total))
+            ok = ok and all(f['correct'] >= 20 for f in families.values())
+        data.update(complete=complete, accepted=bool(ok and args.suite != 'smoke' and data['model_ready'] and detailed),
+                    total=total, families=families, stopped=failure, budget_charged_usd=0)
         write_report(args.output, data)
 
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
@@ -215,15 +230,14 @@ async def run(args):
                     sys.modules['autoparser.model'].MOSCOW)))
             if name.startswith('autoparser.') and hasattr(module, 'stamp'):
                 stack.enter_context(patch.object(module, 'stamp', return_value=FROZEN.isoformat()))
-        async with httpx.AsyncClient(transport=httpx.MockTransport(meter.send)) as provider:
-            try:
-                save('running')
+        try:
+            save('running')
+            async with evaluation_ai(meter, root) as ai:
+                data['model_ready'] = args.provider == 'local'
                 for t in cohort[:args.limit or None]:
                     db = Database(':memory:')
                     try:
                         sources, card = seed(db, t.state, policy)
-                        ai = (None if args.provider == 'offline' else
-                              StudentAI(provider, db.connection, key, args.model, args.detail_model))
                         app = make_miniapp(db, sources, TOKEN, OWNER, ORIGIN, OWNER, ai)
                         async with TestClient(TestServer(app)) as client:
                             row = await play(t, client, meter, grade, card, detailed, args.suite == 'holdout')
@@ -232,38 +246,32 @@ async def run(args):
                     rows.append(row)
                     save('running')
                     if len(rows) % 12 == 0:
-                        print(f'{len(rows)}/{len(cohort)}, USD {meter.total:.5f}', flush=True)
-            except Exception as exc:
-                save(meter.failure or type(exc).__name__)
-                if not meter.failure:
-                    raise
-                print(meter.failure, file=sys.stderr)
-                return 2
-            finally:
-                if meter.transport:
-                    await meter.transport.aclose()
+                        print(f'{len(rows)}/{len(cohort)}', flush=True)
+        except EvaluationError as exc:
+            save(str(exc))
+            print(str(exc), file=sys.stderr)
+            return 2
+        except Exception as exc:
+            save(meter.failure or type(exc).__name__)
+            raise
     save()
     print(json.dumps({k: data[k] for k in ('suite', 'provider', 'complete', 'accepted', 'total', 'families')}, indent=2))
     if args.suite == 'smoke':
         return int(not data['complete'] or data['total']['privacy_errors'] > 0)
-    return int(args.provider == 'real' and not data['accepted'])
+    return int(args.provider == 'local' and not data['accepted'])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-root', required=True, type=Path)
-    parser.add_argument('--provider', choices=('stub', 'offline', 'real'), default='stub')
-    parser.add_argument('--model', default='gpt-6-luna')
-    parser.add_argument('--detail-model', default='gpt-6.2-sol')
-    parser.add_argument('--max-usd', type=Decimal, default=Decimal('2'))
-    parser.add_argument('--budget-ledger', type=Path, help='Shared SQLite budget across runs and retries')
+    parser.add_argument('--provider', choices=('stub', 'offline', 'local'), default='stub')
     parser.add_argument('--suite', choices=('main', 'smoke', 'holdout'), default='main')
     parser.add_argument('--mode', choices=('normal', 'detailed'), default='detailed')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--limit', type=int, default=0)
     args = parser.parse_args()
-    if args.limit < 0 or not args.max_usd.is_finite() or args.max_usd <= 0:
-        parser.error('Expected a nonnegative trial limit and a positive finite USD cap')
+    if args.limit < 0:
+        parser.error('Expected a nonnegative trial limit')
     return asyncio.run(run(args))
 
 

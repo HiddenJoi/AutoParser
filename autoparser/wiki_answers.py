@@ -205,7 +205,7 @@ def course_answer(reader, q, *, select_sections=False):
             return insufficient('В разделе курса не нашёл подтверждённой даты.', wiki_citations(sections[:2]))
         sections = dated
         if select_sections and 'экзамен' in q and not re.search(r'wiki|вики', q):
-            # The cloud selector can disambiguate public Wiki excerpts but may not write its own date.
+            # The local selector can disambiguate public Wiki excerpts but may not write its own date.
             return None
     refs = wiki_citations(sections[:3])
     if page['stale'] or not recent(page['checked'], 7 * 24):

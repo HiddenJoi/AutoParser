@@ -54,7 +54,7 @@ async def audit(db, sources, uid):
         answered = result['status'] in ('answered', 'partial')
         correct = (result['status'] == 'answered' and validator(answer, refs)) if expected else (
             result['status'] == 'insufficient')
-        if result['model_calls'] or result['cost_usd'] or not correct:
+        if result['model_calls'] or result['cost_usd'] or result['cost_reserved'] or not correct:
             outcome = 'unsupported' if answered else 'missed'
             errors.append(dict(group=group, topic=topic, probe=key, expected=expected, status=result['status']))
         else:
@@ -126,7 +126,7 @@ async def audit(db, sources, uid):
             await probe(group, 'timetable', day, question, bool(lessons), schedule_ok)
     unchanged = before == db.user(uid)['audience']
     total = sum(counts.values(), Counter())
-    return dict(checked_at=stamp(), provider='local', groups=len(GROUPS), audiences=len(audiences),
+    return dict(checked_at=stamp(), provider='offline', groups=len(GROUPS), audiences=len(audiences),
                 probes=sum(total.values()), results=total, topics=counts, by_audience=audiences,
                 profile_unchanged=unchanged, unavailable_sources=missing, failed_probes=errors,
                 passed=bool(unchanged and not missing and not errors and all(c['verified'] for c in counts.values())))

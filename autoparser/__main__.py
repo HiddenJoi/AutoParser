@@ -83,6 +83,14 @@ async def study_command(args, database, sources, owner_id, client=None):
         return int(any(row['error'] for row in status['sources']) or
                    any(error != 'ok' for error in status['assignments'].values()))
     ai = None if args.local else StudentAI.configured(client, database.connection)
+    try:
+        return await answer_or_serve(args, database, sources, owner_id, ai)
+    finally:
+        if ai:
+            await ai.aclose()
+
+
+async def answer_or_serve(args, database, sources, owner_id, ai):
     if args.action == 'ask':
         reader = StudyAssistant(database, sources, owner_id, owner_id, ai, asyncio.Lock())
         result = await Conversations(database.connection).turn(owner_id, {'question': args.question}, reader.answer)
@@ -92,7 +100,7 @@ async def study_command(args, database, sources, owner_id, client=None):
             print(result['answer'])
             for entry in result['sources']:
                 print('·', entry['title'], entry.get('url') or '')
-            print(f"AI {result['cost_usd']:.6f} USD")
+            print('Модель:', result.get('model') or 'локальные данные')
         return 0
     api = make_study_api(database, sources, owner_id, os.getenv('STUDY_API_TOKEN', ''), ai)
     port = read_positive('STUDY_API_PORT', 8082)
@@ -123,7 +131,7 @@ async def serve(database: Database, sync: Sync, sources: Sources, google: Google
     interval = read_positive('SYNC_INTERVAL_SECONDS', 900)
     miniapp_url = os.getenv('MINIAPP_URL', '').strip()
     sites = []
-    ai = StudentAI.configured(sync.client, database.connection) if miniapp_url else None
+    ai = StudentAI.configured() if owner_id else None
     if google is not None:
         sites.append((google.web_app(), os.getenv('OAUTH_HTTP_HOST', '127.0.0.1'), oauth_http_port()))
     if miniapp_url:
@@ -135,7 +143,7 @@ async def serve(database: Database, sync: Sync, sources: Sources, google: Google
         sites.append((api, os.getenv('MINIAPP_API_HOST', '127.0.0.1'), api_port))
     dispatcher = Dispatcher()
     wake = asyncio.Event()
-    dispatcher.include_router(make_router(database, sources, google, owner_id, open_cohort, wake.set, sync, miniapp_url))
+    dispatcher.include_router(make_router(database, sources, google, owner_id, open_cohort, wake.set, sync, miniapp_url, ai=ai))
     commands = dict(COMMANDS, app=MENU_LABEL) if miniapp_url else COMMANDS
     runners = []
     async with Bot(token, default=DefaultBotProperties(link_preview_is_disabled=True)) as bot:
@@ -169,16 +177,20 @@ async def serve(database: Database, sync: Sync, sources: Sources, google: Google
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         finally:
-            for runner in reversed(runners):
-                await runner.cleanup()
+            try:
+                for runner in reversed(runners):
+                    await runner.cleanup()
+            finally:
+                if ai:
+                    await ai.aclose()
     return 0
 
 
 async def run_service(args, database: Database, sources: Sources, owner_id: int | None) -> int:
-    if args.action in ('ask', 'study-api') and (args.local or not os.getenv('STUDENT_AI_API_KEY', '').strip()):
+    if args.action in ('ask', 'study-api'):
         return await study_command(args, database, sources, owner_id)
     async with httpx.AsyncClient(timeout=15, headers={'User-Agent': 'AutoParser-DSBA/1.0'}) as client:
-        if args.action in ('study-sync', 'ask', 'study-api'):
+        if args.action == 'study-sync':
             return await study_command(args, database, sources, owner_id, client)
         settings = GoogleSettings.from_env()
         google = Google(settings, client, database) if settings else None
@@ -246,10 +258,10 @@ def main() -> int:
     ask = commands.add_parser('ask', help='спросить по локальной базе')
     ask.add_argument('question')
     ask.add_argument('--json', action='store_true')
-    ask.add_argument('--local', action='store_true', help='не обращаться к облачной модели')
+    ask.add_argument('--local', '--no-llm', action='store_true', help='только данные и локальный поиск, без генерации Qwen')
     commands.add_parser('study-model', help='установить локальную модель E5 и проиндексировать файлы')
     api = commands.add_parser('study-api', help='локальный HTTP API по последним снимкам')
-    api.add_argument('--local', action='store_true', help='не обращаться к облачной модели')
+    api.add_argument('--local', '--no-llm', action='store_true', help='только данные и локальный поиск, без генерации Qwen')
     check = commands.add_parser('check', help='синхронизировать источники и вывести статус')
     check.add_argument('groups', nargs='*', metavar='GROUP')
     commands.add_parser('key', help='сгенерировать ключ шифрования токенов Google')

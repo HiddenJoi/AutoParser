@@ -121,7 +121,7 @@ def matching_grades(sections, question):
     return result
 
 
-def cloud_grade_fields(sections, question):
+def model_grade_fields(sections, question):
     requested_period = period(question)
     if requested_period and not requested_period[1]:
         return []

@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
+from qwen_fixture import call, completion, message, model
+
 from autoparser import semantic, student_ai as ai
 from autoparser.model import SourceError
 from autoparser.store import Database
@@ -219,18 +221,6 @@ class ModelTests(unittest.TestCase):
         encoder.tokenizer.encode_batch.assert_called_with(['query: стек', 'query: '])
 
 
-def message(text):
-    return {'type': 'message', 'content': [{'type': 'output_text', 'text': text}]}
-
-
-def call(name='read', args='{}', key='one'):
-    return {'type': 'function_call', 'name': name, 'arguments': args, 'call_id': key}
-
-
-def completion(*items):
-    return dict(status='completed', usage=dict(input_tokens=20, output_tokens=10), output=list(items))
-
-
 class AssistantTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db = Database(':memory:')
@@ -239,8 +229,7 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.queue = []
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond), trust_env=False)
         self.addAsyncCleanup(client.aclose)
-        self.ai = ai.StudentAI(client, self.db.connection, '')
-        self.payload = dict(model=self.ai.extraction_model, input='учёба', max_output_tokens=200)
+        self.ai = model(client)
 
     def respond(self, request):
         self.requests.append(json.loads(request.content))
@@ -250,9 +239,6 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         if isinstance(reply, int):
             return httpx.Response(reply)
         return httpx.Response(200, json=reply)
-
-    def units(self):
-        return self.db.connection.execute('SELECT coalesce(sum(units),0) FROM academic_ai_usage').fetchone()[0]
 
     async def test_tool_history_validates_arguments_deduplicates_and_accounts_locally(self):
         read = Mock(return_value={'page': 2, 'text': TEXT})
@@ -268,15 +254,15 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, 'Стек, стр. 2')
         read.assert_called_once_with(page=2)
         first, last = self.requests
-        self.assertFalse(first['store'])
-        self.assertEqual(first['tool_choice']['name'], 'read')
-        self.assertEqual(first['input'][1]['role'], 'assistant')
+        self.assertNotIn('store', first)
+        self.assertEqual(first['tool_choice']['function']['name'], 'read')
+        self.assertEqual(first['messages'][2]['role'], 'assistant')
         self.assertNotIn('tool_choice', last)
-        results = [json.loads(e['output']) for e in last['input'] if e.get('type') == 'function_call_output']
+        results = [json.loads(e['content']) for e in last['messages'] if e['role'] == 'tool']
         self.assertEqual(results[:2], [read.return_value] * 2)
         self.assertTrue(all('error' in row for row in results[2:]))
-        self.assertEqual(cost.public(), dict(cost_usd=16 / 1e6, model_calls=2, cost_reserved=False))
-        self.assertEqual(self.units(), 16)
+        self.assertEqual(cost.public(), dict(cost_usd=0, model_calls=2, cost_reserved=False))
+        self.assertEqual(cost.model, 'qwen3:4b-instruct')
 
     async def test_local_completion_short_circuits_and_unassisted_callback_is_scoped(self):
         self.queue = [completion(call()), completion(message('Определение'))]
@@ -293,38 +279,27 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SourceError, 'лимит'):
             await self.ai.answer('Поиск', {'read': ('Текст', read)})
         read.assert_not_called()
-        self.assertIn('error', json.loads(self.requests[1]['input'][-1]['output']))
+        self.assertIn('error', json.loads(self.requests[1]['messages'][-1]['content']))
         self.queue = [completion(message('  '))]
         with self.assertRaisesRegex(SourceError, 'пустой'):
             await self.ai.answer('Поиск', {})
 
-    async def test_refused_requests_release_reserve_and_invalid_key_locks_retries(self):
-        self.queue = [429, 429, 401]
-        with ai.measure_request() as cost, patch.object(asyncio, 'sleep', new=AsyncMock()) as sleep:
+    async def test_refused_requests_are_not_retried_or_billed(self):
+        self.queue = [429, 503, 401]
+        with ai.measure_request() as cost:
             for _ in range(3):
                 with self.assertRaises(SourceError):
-                    await self.ai.complete(self.payload, 'assistant')
-            self.assertEqual((cost.units, cost.calls, cost.estimated), (0, 3, False))
-            sleep.assert_awaited_once()
-        self.assertEqual(self.units(), 0)
-        self.assertTrue(self.ai.rejected)
+                    await self.ai.generate('Правила', 'Учёба')
+            self.assertEqual(cost.public(), dict(cost_usd=0, model_calls=3, cost_reserved=False))
+        self.assertEqual(len(self.requests), 3)
 
-    async def test_timeout_keeps_reservation_no_retry_and_rate_mismatch_locks(self):
+    async def test_timeout_is_not_replayed_and_next_turn_can_recover(self):
         self.queue = [httpx.ReadTimeout('fixture'), completion(message('ok'))]
         with ai.measure_request() as cost:
-            with self.assertRaises(SourceError):
-                await self.ai.complete(self.payload, 'assistant')
-            self.assertTrue(cost.estimated)
-            reserved = ai.reservation(self.requests[0])
-            self.assertEqual(self.units(), reserved)
-            await self.ai.complete(self.payload, 'assistant')
-            self.assertEqual((cost.units, cost.calls, cost.estimated), (reserved + 8, 2, True))
-        self.queue = [completion(message('ok')) | {'usage': {'input_tokens': 100000, 'output_tokens': 0}}]
-        with self.assertRaisesRegex(SourceError, 'резерв'):
-            await self.ai.complete(self.payload, 'assistant')
-        with self.assertRaisesRegex(SourceError, 'тарифы'):
-            await self.ai.complete(self.payload, 'assistant')
-        self.assertEqual(len(self.requests), 3)
+            with self.assertRaisesRegex(SourceError, 'не успела'):
+                await self.ai.answer('Учёба', {})
+            self.assertEqual(cost.calls, 1)
+        self.assertEqual(await self.ai.answer('Учёба', {}), 'ok')
 
     async def test_invalid_outputs_never_become_answers(self):
         examples = [[], {'status': 'incomplete'}, completion(False), completion(message(None)),
@@ -332,18 +307,16 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.queue = list(examples)
         for response in examples:
             with self.subTest(response=response), self.assertRaises(SourceError):
-                await self.ai.complete(self.payload, 'assistant')
+                await self.ai.generate('Правила', 'Учёба')
 
-    async def test_monthly_import_and_request_caps_block_dispatch(self):
-        month = ai.now_moscow().strftime('%Y-%m')
-        with self.db.connection as db:
-            db.execute('INSERT INTO academic_ai_usage(month,purpose,units) VALUES(?,?,?)', (month, 'import', 500000))
-        with self.assertRaisesRegex(SourceError, 'месячный'):
-            await self.ai.complete(self.payload, 'import')
-        with self.assertRaisesRegex(SourceError, 'одного запроса'):
-            await self.ai.complete(self.payload, 'assistant', cost=ai.RequestCost(units=ai.MAX_REQUEST_UNITS))
+    async def test_size_and_request_caps_block_dispatch(self):
+        with self.assertRaisesRegex(SourceError, 'много данных'):
+            await self.ai.extract('X' * 25000, 'курс', None)
+        with ai.measure_request() as cost:
+            cost.calls = 6
+            with self.assertRaisesRegex(SourceError, 'лимит'):
+                await self.ai.answer('Вопрос', {})
         self.assertEqual(self.requests, [])
-        self.assertEqual(self.units(), 500000)
 
     async def test_extract_exact_quote_and_academic_rollover(self):
         note = 'Сдать проект до 05.01 10:30'

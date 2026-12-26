@@ -1,0 +1,16 @@
+# Optional Linux llama.cpp CPU binaries and GGUF, mounted read-only in the bot container.
+services:
+  bot:
+    environment:
+      STUDENT_AI_ENABLED: "1"
+      STUDENT_AI_SERVER: /opt/llama/llama-server
+      STUDENT_AI_GGUF: /opt/models/qwen3-4b-instruct.gguf
+    volumes:
+      - type: bind
+        source: ${LOCAL_LLAMA_DIR:?Provide a Linux llama.cpp CPU directory}
+        target: /opt/llama
+        read_only: true
+      - type: bind
+        source: ${LOCAL_GGUF:?Provide a Qwen3 4B Instruct GGUF file}
+        target: /opt/models/qwen3-4b-instruct.gguf
+        read_only: true

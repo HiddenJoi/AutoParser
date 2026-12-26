@@ -94,7 +94,7 @@ def grade_page(items: list, size: int, index: int, callback: str) -> tuple[list,
 
 
 def make_router(database: Database, sources: Sources, google: Google | None, owner_id: int | None,
-                open_cohort: bool, refresh, sync: Sync | None = None, miniapp_url: str = '') -> Router:
+                open_cohort: bool, refresh, sync: Sync | None = None, miniapp_url: str = '', *, ai=None) -> Router:
     router = Router()
     router.message.filter(F.chat.type == 'private', F.from_user)
     personal_owner_id = None if open_cohort else owner_id
@@ -111,8 +111,7 @@ def make_router(database: Database, sources: Sources, google: Google | None, own
     router.include_router(users)
     users.include_router(setup_router(sync, database, refresh, personal_owner_id))
 
-    # Telegram text commands always use local data. The Mini App handles opt-in cloud explanations.
-    assistant = StudyAssistant(database, sources, owner_id, personal_owner_id, None, asyncio.Lock())
+    assistant = StudyAssistant(database, sources, owner_id, personal_owner_id, ai, asyncio.Lock())
     discussion, last, question_lock = {}, 0, asyncio.Lock()
 
     @users.message(Command('ask'), F.from_user.id == owner_id)

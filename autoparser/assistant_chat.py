@@ -444,8 +444,7 @@ class StudyAssistant:
 
         if not target and not grade_q:
             last_study = (prev.get('base_query') if not changed_course and prev.get('intent') == 'study' else None)
-            local_only = (not self.ai or getattr(self.ai, 'rejected', False)
-                          or getattr(self.ai, 'rate_mismatch', False))
+            local_only = self.ai is None
             if records := study_history(self.db, self.uid, query, courses, last_study, local_only=local_only):
                 state.update(intent='study', base_query=query)
                 return answer_payload(*records)
@@ -519,7 +518,16 @@ class StudyAssistant:
                 return answer_payload(*local) if local[1] else insufficient(local[0])
         if re.search(r'\b(?:вшэ|пад|hse|dsba|бпад)\b', query) and not grade_q and not rules_q:
             return insufficient('В проверенных источниках ПАД ответа не нашлось. Уточни предмет, группу или раздел.')
-        tools = reader.available(context_query)
+        # Prior tool outputs never enter a new model request.
+        prior_topic = prev.get('base_query') if resume and prev.get('intent') == 'study' and not public and not changed_course else None
+        state.update(intent='study', base_query=context_query if context_query != query else query)
+        refers_to_answer = EXPLANATION_REFERENCE.search(query)
+        teaching = (EXPLANATION.search(query) or refers_to_answer) and not (
+            public or grade_q or rules_q or target or PERSONAL_CONTEXT.search(query) or context_query != query
+            or prior_topic and 'explanation' not in prev or previous_forecast and resume)
+        # "Как работает ... и почему?" is not an invitation to read personal
+        # deadlines or history. During teaching only offer requested study aids.
+        tools = reader.available(context_query, teaching=bool(teaching))
         if public_only:
             tools = {k: t for k, t in tools.items() if k in ('course_rules', 'find_wiki')}
         if target and target.get('source') == SMART:
@@ -532,23 +540,21 @@ class StudyAssistant:
                     return {}
                 return {k: fresh.get(k) for k in ('title','subject','deadline','requirements','evidence') if fresh and fresh.get(k)}
             tools['get_evidence'] = ('Данные выбранной карточки', evidence)
-        # Prior tool outputs never enter a new model request.
-        prior_topic = prev.get('base_query') if resume and prev.get('intent') == 'study' and not public and not changed_course else None
-        state.update(intent='study', base_query=context_query if context_query != query else query)
-        refers_to_answer = EXPLANATION_REFERENCE.search(query)
-        teaching = (EXPLANATION.search(query) or refers_to_answer) and not (
-            public or grade_q or rules_q or target or PERSONAL_CONTEXT.search(query) or context_query != query
-            or prior_topic and 'explanation' not in prev or previous_forecast and resume)
         previous_explanation = None
         if teaching and refers_to_answer and not changed_course and 'explanation' in prev:
             previous_explanation = prev['explanation']
             if previous_explanation is None:
                 return answer_payload('Предыдущее объяснение слишком длинное для контекста. Пришли нужный шаг или пример вместе с условием.')
-        instructions = (ASSISTANT_INSTRUCTIONS + '\nСначала выбери необходимые операции. Для личных вопросов '
-                        'сверяй факты с инструментами, сочетай результаты нескольких источников, если задача этого требует. '
-                        'Не придумывай связь работы с компонентом формулы. Для свободного окна используй plan_window. '
-                        'Для сравнений укажи критерий. Если фактов мало, ответь на известную часть и задай одно уточнение. '
-                        'Сегодня по Москве ' + now_moscow().date().isoformat() + '.')
+        if teaching and not tools:
+            instructions = ('Ты учебный помощник. Объясняй понятия и решения кратко, по-русски. '
+                            'Для таких вопросов учебные записи не нужны. Не выдумывай личные данные. '
+                            'Если не хватает условия, задай уточняющий вопрос. Формулы пиши в $...$.')
+        else:
+            instructions = (ASSISTANT_INSTRUCTIONS + '\nСначала выбери необходимые операции. Для личных вопросов '
+                            'сверяй факты с инструментами, сочетай результаты нескольких источников, если задача этого требует. '
+                            'Не придумывай связь работы с компонентом формулы. Для свободного окна используй plan_window. '
+                            'Для сравнений укажи критерий. Если фактов мало, ответь на известную часть и задай одно уточнение. '
+                            'Сегодня по Москве ' + now_moscow().date().isoformat() + '.')
         context = {'courses': courses, 'term': term}
         if prior_topic and not previous_explanation:
             context['previous_user_question'] = prior_topic[:400]
@@ -568,7 +574,7 @@ class StudyAssistant:
                 return self.offline(reader, context_query)
         model_question = context_query if slot_reply and pending and context_query != query else original
         synthesis = complex_task or bool(re.search(r'объясни|объясните|разбери|докажи|реши|подробн', query))
-        return await self.cloud(model_question, tools, detailed and synthesis, reader, state, instructions=instructions,
+        return await self.explain(model_question, tools, detailed and synthesis, reader, state, instructions=instructions,
                                 fallback=fallback, teaching=teaching, previous_explanation=previous_explanation)
 
     async def select_evidence(self, prompt, sections):
@@ -593,14 +599,14 @@ class StudyAssistant:
             return insufficient('Обновление Wiki не удалось. Проверь раздел по ссылке.', refs)
         return sourced_answer('\n\n'.join(s['title'] + '\n' + s['text'] for s in selected), refs)
 
-    async def cloud(self, question, tools, detailed, reader, state, *, instructions=None, fallback,
+    async def explain(self, question, tools, detailed, reader, state, *, instructions=None, fallback,
                     teaching=False, previous_explanation=None):
         if self.ai:
             try:
                 def remember(reply):
                     state['explanation'] = (question, reply) if len(reply) <= 4000 else None
 
-                reader.cloud_scope = True
+                reader.model_scope = True
                 async with self.provider_lock:
                     answer = await self.ai.answer(question, tools, detailed, instructions=instructions,
                                                   previous_explanation=previous_explanation,
@@ -628,7 +634,7 @@ class StudyAssistant:
                     state.update(reader.selected)
                     return answer_payload(*reader.render_locally)
             finally:
-                reader.cloud_scope = False
+                reader.model_scope = False
         result = fallback() if callable(fallback) else fallback
         if result[0].startswith(('Для свободного разбора', 'В доступных разделах Wiki подтверждения не нашлось')):
             return insufficient(result[0], result[1])

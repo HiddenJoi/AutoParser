@@ -137,7 +137,7 @@ async function largeGraph(browser) {
     window.modelPending = 37;
     return window.mount('graph', { topicId: 'topic-limits' });
   });
-  await page.getByText('Локальный анализ · 37%').waitFor();
+  await page.getByText('E5 small · локальный анализ 37%').waitFor();
   await button('Список узлов').click();
   await button('Последняя страница списка узлов').click();
   await page.locator('.lr-result').getByText('Лекция 0670').waitFor();
@@ -201,9 +201,9 @@ async function largeGraph(browser) {
   await page.evaluate(() => { window.modelPending = 82; });
   await button('Настройки графа').click();
   await button('Обновить').click();
-  await page.getByText('Локальный анализ · 82%').waitFor();
+  await page.getByText('E5 small · локальный анализ 82%').waitFor();
   await search.fill('Лекция 0669');
-  await page.getByText('Локальный анализ · 82%').waitFor();
+  await page.getByText('E5 small · локальный анализ 82%').waitFor();
   await page.evaluate(() => window.mount('exams'));
   const calls = await page.evaluate(() => window.graphCalls);
   await page.waitForTimeout(380);
@@ -297,7 +297,7 @@ async function run() {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'horizontal overflow');
     };
     await page.evaluate(() => { window.modelWaiting = true; return window.mount('graph', { extended: true }); });
-    await page.getByText('Локальная модель ищет связи…').waitFor();
+    await page.getByText('E5 small ищет связи…').waitFor();
     const canvas = page.locator('.lr-map canvas');
     assert.ok(Number(await canvas.getAttribute('data-nodes')) > 5);
     assert.ok(Number(await canvas.getAttribute('data-edges')) > 0);

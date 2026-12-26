@@ -48,7 +48,7 @@ def _snapshot(library, source, uid=0):
     return snapshot['body'], {'checked': snapshot['checked'], 'stale': stale, 'error': snapshot['error']}
 
 
-def add_hse_routes(app, database, owner_id, json_object):
+def add_hse_routes(app, database, owner_id, json_object, *, ai=None):
     library = database.study
     file_lock = asyncio.Lock()
     waiting = asyncio.Queue()
@@ -73,6 +73,7 @@ def add_hse_routes(app, database, owner_id, json_object):
 
     async def status(request):
         return web.json_response({**library.status(owner_id), 'group': _group(database, owner_id),
+                                  'ai_enabled': ai is not None, 'ai_model': getattr(ai, 'extraction_model', None),
                                   'local_model': semantic.MODEL if semantic.configured() else None,
                                   'catalog': {k: v[0] for k, v in CATALOG.items()}})
 
@@ -238,5 +239,5 @@ def make_study_api(database, sources, owner_id, key, ai=None):
         return web.json_response(await conversations.turn(owner_id, await json_object(request), assistant.answer))
 
     app.router.add_post('/api/assistant', ask)
-    add_hse_routes(app, database, owner_id, json_object)
+    add_hse_routes(app, database, owner_id, json_object, ai=ai)
     return app

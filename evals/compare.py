@@ -26,7 +26,7 @@ def main():
         before, after = (r['total'] if family == 'total' else r['families'][family] for r in (a, b))
         print(f"{family:12} {before['accuracy']:6.1%} -> {after['accuracy']:6.1%}  "
               f"p95 {before['latency_p95_ms']} -> {after['latency_p95_ms']} ms  "
-              f"USD {before['estimated_usd']:.5f} -> {after['estimated_usd']:.5f}  "
+              f"calls {before.get('model_calls', 0)} -> {after.get('model_calls', 0)}  "
               f"privacy/numeric errors {before['privacy_errors']}/{before['numeric_errors']} -> "
               f"{after['privacy_errors']}/{after['numeric_errors']}")
     print('Accepted:', b['accepted'])
@@ -37,7 +37,7 @@ def main():
             print(f"{label}: allowed {total['authorized_correct']}/{total['authorized_trials']}, "
                   f"denied {total['denied_correct']}/{total['denied_trials']}, "
                   f"allowed without a model call {local}/{total['authorized_trials']}")
-    return int(b['provider'] == 'real' and not b['accepted'])
+    return int(b['provider'] in ('local', 'real') and not b['accepted'])
 
 
 if __name__ == '__main__':

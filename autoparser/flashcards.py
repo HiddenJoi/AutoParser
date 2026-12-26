@@ -76,9 +76,9 @@ class Reviews:
         return dict(version=version+1, due=due, intervals=intervals(minutes), now=now.isoformat())
 
 
-def add_flashcard_routes(app, database, owner_id, json_object):
+def add_flashcard_routes(app, database, owner_id, json_object, *, ai=None):
     reviews = Reviews(database, owner_id)
-    digest = add_digest_routes(app, database, owner_id, json_object, decorate=reviews.decorate)
+    digest = add_digest_routes(app, database, owner_id, json_object, decorate=reviews.decorate, ai=ai)
 
     async def review(request):
         result = reviews.grade(await json_object(request))

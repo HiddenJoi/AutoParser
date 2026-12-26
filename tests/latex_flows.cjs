@@ -86,7 +86,7 @@ async function run() {
       });
       if (p === '/api/assistant') return reply({
         answer: '**Разбор** \\(x_1\\)\n\n| Матрица | Код |\n|---|---|\n| $A$ | \x60$code$\x60 |',
-        answer_html: '<p><strong>Разбор</strong> (x_1)</p><table></table>', cost_usd: 0,
+        answer_html: '<p><strong>Разбор</strong> (x_1)</p><table></table>', model: 'qwen3:4b-instruct',
         sources: [{ material_id: 'm', title }, { title: 'Документ · Матрицы', document_id: 'archive',
           page: 7, filename, group: '262-1' }],
       });
@@ -116,7 +116,7 @@ async function run() {
       ['A', '\\det A \\ne 0', '\\det A = a_{11}a_{22}-a_{12}a_{21}']);
     assert.equal(await material.locator('msub').count(), 4);
     assert.equal(await page.locator('.chat-question math').count(), 1);
-    assert.equal(await page.locator('.response-cost').innerText(), 'Локально · $0');
+    assert.equal(await page.locator('.response-origin').innerText(), 'Qwen3 4B Instruct · локальный разбор');
     assert.equal(await page.locator('.answer-markdown math').count(), 2);
     assert.equal(await page.locator('.answer-markdown strong').innerText(), 'Разбор');
     assert.equal(await page.locator('.answer-markdown table code').innerText(), '$code$');
@@ -135,7 +135,7 @@ async function run() {
     await summary('Файлы и ссылки').click();
     await button('Спросить по файлу').click();
     await button('Получить ответ').click();
-    await page.locator('.response-cost').waitFor();
+    await page.locator('.response-origin').waitFor();
     assert.equal(requests.filter(r => r.p === '/api/assistant').at(-1).data.document_id, 'm1');
     for (const [index, [question, count]] of [['Только текст', 2], ['Старая версия', 1]].entries()) {
       await page.getByLabel('Вопрос', { exact: true }).fill(question);

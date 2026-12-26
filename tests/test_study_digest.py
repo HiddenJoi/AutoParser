@@ -1,13 +1,17 @@
 import asyncio
 import importlib.util
+import json
+import os
 import threading
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from autoparser import semantic, study_digest
+from autoparser.flashcards import add_flashcard_routes
 from autoparser.store import Database
 from autoparser.study_digest import Extractor, RULES, Source, add_digest_routes, source_version
 
@@ -15,6 +19,12 @@ from autoparser.study_digest import Extractor, RULES, Source, add_digest_routes,
 DEFINITION = 'Стек — структура данных, в которой последним добавленный элемент извлекается первым.'
 EQUATION = r"$$f'(x) = \lim_{h\to 0}\frac{f(x+h)-f(x)}{h}$$"
 HAS_NUMPY = importlib.util.find_spec('numpy') is not None
+MODEL = 'qwen3:4b-instruct'
+FOCUS = '{"focus":[{"fragment":1,"phrase":"Стек"}]}'
+
+
+def local_ai():
+    return SimpleNamespace(local=True, extraction_model=MODEL, generate=AsyncMock(return_value=FOCUS))
 
 
 def source(text, owner=1, key='paper', page=5, heading='Структуры данных'):
@@ -26,6 +36,21 @@ def extract(record, model=False):
 
 
 class DigestTextTests(TestCase):
+    def test_focus_must_be_one_complete_source_phrase_outside_math(self):
+        examples = {1: DEFINITION, 2: 'Оценка имеет вид $O(\\log n)$ для поиска в дереве.'}
+        self.assertEqual(study_digest._selection(examples, FOCUS), [[1, 0, 4]])
+        for index, phrase in [(1, 'Стековый'), (1, 'Сте'), (1, 'стек'), (1, 'Стек**'), (True, 'Стек'),
+                              (1, ['Стек']), (2, 'Стек'), (2, 'log'), (3, 'Стек'), (1, DEFINITION)]:
+            with self.subTest(index=index, phrase=phrase):
+                raw = json.dumps(dict(focus=[dict(fragment=index, phrase=phrase)]))
+                self.assertEqual(study_digest._selection(examples, raw), [])
+        for raw in (None, '', '{', '{}', '[]', '{"focus":{}}', FOCUS * 100,
+                    '{"focus":[1,2,3]}', '{"focus":[],"extra":"x"}'):
+            self.assertEqual(study_digest._selection(examples, raw), [])
+        facts = study_digest._candidates(source(DEFINITION))
+        for raw in ('bad', '[true]', '[[1,-1,4]]', '[[true,0,4]]', '[[1,0,2]]', '[[1,0,800]]'):
+            self.assertEqual(study_digest._restore(facts, raw), {})
+
     def test_definitions_and_math_are_exact_excerpts_with_pages(self):
         record = Source(1, 'document', 'paper', 'Лекция', 'calculus', (
             ('definitions.pdf', 2, DEFINITION + '\n' + DEFINITION),
@@ -350,3 +375,208 @@ class DigestRouteTests(IsolatedAsyncioTestCase):
             result = await digest.payload()
         self.assertFalse(result['pending'])
         self.assertEqual(len(result['notes']), 1)
+
+    def digest(self, ai, owner=1):
+        digest = study_digest.Digest(self.database, owner, ai)
+        self.addAsyncCleanup(digest.close, None)
+        return digest
+
+    async def test_background_http_is_ready_before_model_and_preserves_review(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def generate(system, prompt, **options):
+            started.set()
+            await release.wait()
+            return FOCUS
+
+        self.material()
+        ai = local_ai()
+        ai.generate.side_effect = generate
+        app = web.Application()
+        add_flashcard_routes(app, self.database, 1, lambda request: request.json(), ai=ai)
+        client = TestClient(TestServer(app))
+        self.addAsyncCleanup(client.close)
+        with patch.dict(os.environ, STUDENT_AI_BACKGROUND='1'), patch.object(study_digest, 'BACKGROUND_DELAY', 0):
+            await client.start_server()
+            await asyncio.wait_for(started.wait(), 4)
+            try:
+                first = await asyncio.wait_for(self.completed(client), 4)
+                self.assertEqual(first['model'], RULES)
+                old, = first['notes'][0]['cards']
+                grade = await client.post('/api/study-digest/review', json=dict(id=old['id'], rating=3, version=0))
+                self.assertEqual(grade.status, 200)
+                due = (await grade.json())['due']
+            finally:
+                release.set()
+            async with asyncio.timeout(4):
+                while not self.database.connection.execute('SELECT 1 FROM learning_digest_cache').fetchone():
+                    await asyncio.sleep(.005)
+            latest = await self.completed(client)
+        self.assertIn(MODEL, latest['model'])
+        note, = latest['notes']
+        self.assertIn('## Ключевые тезисы', note['body'])
+        self.assertIn('**Стек**', note['body'])
+        self.assertIn('стр. 9', note['body'])
+        kept, new = note['cards']
+        self.assertEqual((kept['id'], kept['version'], kept['due']), (old['id'], 1, due))
+        self.assertEqual((new['page'], new['back']), (9, 'Стек'))
+        self.assertEqual(new['front'].replace('[…]', new['back']), DEFINITION)
+        self.assertEqual(new['version'], 0)
+        self.assertEqual((await client.post('/api/study-digest/review',
+                                            json=dict(id=new['id'], rating=4, version=0))).status, 200)
+        ai.generate.assert_awaited_once()
+        self.assertTrue(ai.generate.call_args.kwargs['background'])
+        self.assertEqual(ai.generate.call_args.kwargs['schema'], study_digest.FOCUS_SCHEMA)
+
+    async def test_background_offsets_survive_restart_and_invalidate_on_same_second_replacement(self):
+        ai = local_ai()
+        digest = self.digest(ai)
+        with patch('autoparser.study_data.stamp', return_value='2027-01-19T13:00:00+00:00'), \
+                patch.object(study_digest, 'RESPONSE_SECONDS', 5):
+            key = self.document()
+            await digest.background.step()
+            cached = digest.background.selections()['document', key]
+            self.assertEqual(json.loads(cached[1]), [[1, 0, 4]])
+            restarted = self.digest(ai)
+            await restarted.background.step()
+            ai.generate.assert_awaited_once()
+            first = (await restarted.payload())['notes'][0]
+            self.assertEqual(first['model'], MODEL)
+            self.assertEqual(first['cards'][-1]['page'], 3)
+            self.database.study.index(key, [('lecture.pdf', 3, DEFINITION.replace('Стек', 'Куча'))])
+            changed = (await restarted.payload())['notes'][0]
+            self.assertNotEqual(first['source_version'], changed['source_version'])
+            self.assertNotIn('Стек', repr(changed))
+            self.assertNotIn('model', changed)
+            self.database.study.reconcile(0, 'wiki', 'cpp', [])
+            self.assertEqual(restarted.background.selections(), {})
+
+    async def test_background_scope_is_private_and_revocation_during_generation_discards_output(self):
+        ai = local_ai()
+        self.material(owner=2, text=DEFINITION.replace('Стек', 'Чужой текст'))
+        key = self.document(audience='262')
+        self.document(title='Другая группа', audience='264')
+        my, other = self.digest(ai), self.digest(ai, owner=2)
+        await my.background.step()
+        original = my.background.selections()
+        self.assertEqual(set(original), {('document', key)})
+        self.assertEqual(other.background.selections(), {})
+        self.assertNotIn('Чужой текст', ai.generate.call_args.args[1])
+        self.assertIn(DEFINITION, ai.generate.call_args.args[1])
+        self.assertFalse(my.background.pending)
+
+        async def revoke(*args, **kwargs):
+            self.database.set_group(1, '263-1')
+            return FOCUS
+
+        ai.generate.side_effect = revoke
+        self.database.study.index(key, [('lecture.pdf', 3, DEFINITION + ' Стек поддерживает быстрые вставки.')])
+        retry = self.digest(ai)
+        await retry.background.step()
+        self.assertEqual(ai.generate.await_count, 2)
+        self.assertIsNone(source_version(self.database, 1, 'document', key))
+        self.assertEqual((await retry.payload())['notes'], [])
+        self.assertEqual(retry.background.selections(), original)
+
+    async def test_background_skips_noise_limits_backlog_and_prioritizes_new_imports(self):
+        ai = local_ai()
+        worker = self.digest(ai).background
+        for i in range(60):
+            self.material(title='Источник ' + str(i))
+        worker.scan()
+        self.assertEqual(len(worker.pending), study_digest.BACKGROUND_LIMIT)
+        await worker.step()
+        await worker.step()
+        ai.generate.assert_awaited_once()
+        short = self.material(title='Шум', text='Страница 7')
+        await worker.step()
+        self.assertEqual(worker.selections()['material', short][1], '[]')
+        ai.generate.assert_awaited_once()
+        while worker.pending:
+            await worker.step()
+        self.assertEqual(len(worker.selections()), study_digest.BACKGROUND_LIMIT + 1)
+        self.database.set_group(2, '261-1')
+        worker.scan()
+        self.assertEqual(worker.pending, [])
+        with self.database.connection as db:
+            db.execute('DELETE FROM academic_materials WHERE user_id=1')
+        self.assertEqual(worker.selections(), {})
+
+    async def test_disabled_or_nonlocal_model_is_never_called(self):
+        self.material()
+        ai = local_ai()
+        with patch.dict(os.environ, STUDENT_AI_BACKGROUND='0'):
+            digest = self.digest(ai)
+            await digest.start(None)
+            self.assertIsNone(digest.worker)
+        ai.local = False
+        remote = self.digest(ai)
+        await remote.start(None)
+        self.assertIsNone(remote.background)
+        self.assertIsNone(remote.worker)
+        ai.generate.assert_not_awaited()
+
+    async def test_cancel_pending_generation_does_not_save_or_delay_shutdown(self):
+        self.material()
+        ai = local_ai()
+        started = asyncio.Event()
+
+        async def wait(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        ai.generate.side_effect = wait
+        digest = self.digest(ai)
+        with patch.dict(os.environ, STUDENT_AI_BACKGROUND='1'), patch.object(study_digest, 'BACKGROUND_DELAY', 0):
+            await digest.start(None)
+            await asyncio.wait_for(started.wait(), 4)
+            await asyncio.wait_for(digest.close(None), 2)
+        self.assertTrue(digest.worker.cancelled())
+        self.assertEqual(digest.background.selections(), {})
+
+    async def test_busy_runtime_retries_once_and_does_not_log_private_data(self):
+        self.material()
+        ai = local_ai()
+        failed = asyncio.Event()
+
+        async def busy(*args, **kwargs):
+            if ai.generate.await_count == 2:
+                failed.set()
+            raise RuntimeError('private excerpt')
+
+        ai.generate.side_effect = busy
+        digest = self.digest(ai)
+        with patch.dict(os.environ, STUDENT_AI_BACKGROUND='1'), patch.object(study_digest, 'BACKGROUND_DELAY', 0), \
+                patch.object(study_digest, 'BACKGROUND_INTERVAL', .01), self.assertLogs(study_digest.LOG) as logs:
+            await digest.start(None)
+            await asyncio.wait_for(failed.wait(), 4)
+            self.assertEqual(digest.background.pending, [])
+            self.assertEqual(digest.background.retries, {})
+            self.assertEqual(digest.background.selections(), {})
+            await digest.close(None)
+        self.assertNotIn('private excerpt', str(logs.output))
+        self.assertEqual(ai.generate.await_count, 2)
+
+    async def test_malformed_selection_is_not_published_or_replayed_on_every_poll(self):
+        self.material()
+        ai = local_ai()
+        ai.generate.return_value = '{"focus":[{"fragment":1,"phrase":"Выдуманный ответ"}]}'
+        digest = self.digest(ai)
+        await digest.background.step()
+        with patch.object(study_digest, 'RESPONSE_SECONDS', 5):
+            for _ in range(2):
+                result = await digest.payload()
+                self.assertEqual(result['model'], RULES)
+                self.assertNotIn('Выдуманный ответ', str(result))
+                self.assertEqual(len(result['notes'][0]['cards']), 1)
+        restarted = self.digest(ai)
+        await restarted.background.step()
+        ai.generate.assert_awaited_once()
+        ai.extraction_model = 'changed-local-model'
+        updated = self.digest(ai)
+        self.assertEqual(updated.background.selections(), {})
+        ai.generate.return_value = FOCUS
+        await updated.background.step()
+        self.assertEqual(ai.generate.await_count, 2)
+        with patch.object(study_digest, 'RESPONSE_SECONDS', 5):
+            self.assertIn('changed-local-model', (await updated.payload())['model'])

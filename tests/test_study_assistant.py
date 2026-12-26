@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
+
+from qwen_fixture import call, completion, message, model
 from aiohttp import web
 
 from autoparser.assistant_chat import Conversations, StudyAssistant
@@ -14,7 +16,7 @@ from autoparser.config import GradeSheet, Metric, Sources
 from autoparser.model import Grade, SourceError
 from autoparser.profiles import grade_signature
 from autoparser.store import Database
-from autoparser.student_ai import ReadTool, StudentAI
+from autoparser.student_ai import ReadTool
 
 
 class ConversationTests(unittest.IsolatedAsyncioTestCase):
@@ -111,11 +113,10 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
                         'Непрерывность функции.', 'Продолжение.', 'Длинный шаг. ' * 400])
         def provider(request):
             messages.append(json.loads(request.content))
-            return httpx.Response(200, json={'status': 'completed', 'output': [
-                {'type': 'message', 'content': [{'type': 'output_text', 'text': next(replies)}]}]})
+            return httpx.Response(200, json=completion(message(next(replies))))
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
-            self.chat.ai = StudentAI(client, self.db.connection, 'fixture')
+            self.chat.ai = model(client)
             first = await self.ask(problem)
             token = first['conversation_id']
             await self.ask(followup, token)
@@ -123,14 +124,14 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             await self.ask('А почему?', token)
             await self.ask('Докажи теорему о промежуточном значении', token)
             clarify = await self.ask(followup, token)
-        self.assertEqual(messages[1]['input'], [{'role': 'user', 'content': problem},
+        self.assertEqual(messages[1]['messages'][1:], [{'role': 'user', 'content': problem},
                                                 {'role': 'assistant', 'content': first['answer']},
                                                 {'role': 'user', 'content': followup}])
-        self.assertEqual(messages[2]['input'], [{'role': 'user', 'content': next_topic}])
-        self.assertEqual(messages[3]['input'], [{'role': 'user', 'content': next_topic},
+        self.assertEqual(messages[2]['messages'][1:], [{'role': 'user', 'content': next_topic}])
+        self.assertEqual(messages[3]['messages'][1:], [{'role': 'user', 'content': next_topic},
                                                 {'role': 'assistant', 'content': 'Непрерывность функции.'},
                                                 {'role': 'user', 'content': 'А почему?'}])
-        self.assertNotIn('previous_user_question', messages[3]['instructions'])
+        self.assertNotIn('previous_user_question', messages[3]['messages'][0]['content'])
         self.assertEqual(len(messages), 5)
         self.assertIn('Пришли нужный шаг', clarify['answer'])
 
@@ -141,17 +142,16 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             data = json.loads(request.content)
             requests.append(data)
             if len(requests) == 1:
-                output = [{'type': 'function_call', 'name': 'study_attempts', 'call_id': '1',
-                           'arguments': json.dumps({'course': 'cpp', 'query': 'указатели'}, ensure_ascii=False)}]
+                output = call('study_attempts', json.dumps({'course': 'cpp', 'query': 'указатели'}, ensure_ascii=False))
             else:
                 answer = 'Скрытая деталь прежнего ответа' if len(requests) == 2 else 'Уточни шаг.'
-                output = [{'type': 'message', 'content': [{'type': 'output_text', 'text': answer}]}]
-            return httpx.Response(200, json={'status': 'completed', 'output': output})
+                output = message(answer)
+            return httpx.Response(200, json=completion(output))
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
-            self.chat.ai = StudentAI(client, self.db.connection, 'fixture')
+            self.chat.ai = model(client)
             first = await self.ask('Объясни типичные ошибки при работе с указателями C++')
             self.assertEqual(first['sources'], [])
-            self.assertIn('Личная ошибка', requests[1]['input'][-1]['output'])
+            self.assertIn('Личная ошибка', requests[1]['messages'][-1]['content'])
             await self.ask('Поясни второй шаг', first['conversation_id'])
         self.assertEqual(len(requests), 3)
         followup = json.dumps(requests[2], ensure_ascii=False)
@@ -169,17 +169,16 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             step = len(requests)
             if step <= 2:
                 name, query = ('study_attempts', 'указатели') if step == 1 else ('find_materials', 'объект')
-                output = [{'type': 'function_call', 'name': name, 'call_id': str(step),
-                           'arguments': json.dumps(dict(query=query, course='cpp'))}]
+                output = call(name, json.dumps(dict(query=query, course='cpp')), str(step))
             else:
-                output = [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'Проверь время жизни объекта.'}]}]
-            return httpx.Response(200, json={'status':'completed','output':output})
+                output = message('Проверь время жизни объекта.')
+            return httpx.Response(200, json=completion(output))
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            self.chat.ai = StudentAI(client, self.db.connection, 'fixture')
+            self.chat.ai = model(client)
             result = await self.ask('Помоги подготовиться к C++ с учётом моей ошибки')
         self.assertEqual(len(requests), 3)
-        self.assertIn('Время жизни объекта', requests[1]['input'][-1]['output'])
-        self.assertIn('выхода из блока', requests[2]['input'][-1]['output'])
+        self.assertIn('Время жизни объекта', requests[1]['messages'][-1]['content'])
+        self.assertIn('выхода из блока', requests[2]['messages'][-1]['content'])
         self.assertNotIn('Скрытая запись', json.dumps(requests, ensure_ascii=False))
         self.assertTrue(result['sources'][0]['material_id'])
 
@@ -208,20 +207,20 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         def provider(request):
             requests.append(request)
             if len(requests) != 3:
-                output = [{'type': 'function_call', 'name': 'lookup', 'arguments': '{}', 'call_id': str(len(requests))}]
+                output = call('lookup', key=str(len(requests)))
             else:
-                output = [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'Готово.'}]}]
-            return httpx.Response(200, json={'status': 'completed', 'output': output})
+                output = message('Готово.')
+            return httpx.Response(200, json=completion(output))
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
-            ai = StudentAI(client, self.db.connection, 'fixture')
+            ai = model(client)
             tools = {'lookup': ReadTool('Ведомость', {}, read)}
             self.assertEqual(await ai.answer('Мой балл?', tools), 'Готово.')
             self.assertEqual((len(requests), len(reads)), (3, 1))
             await ai.answer('А сейчас?', tools, local_complete=lambda: True)
             self.assertEqual((len(requests), len(reads)), (4, 2))
 
-    async def test_budget_failure_returns_local_plan(self):
-        self.chat.ai = SimpleNamespace(answer=AsyncMock(side_effect=SourceError('Достигнут месячный лимит AI')))
+    async def test_model_failure_returns_local_plan(self):
+        self.chat.ai = SimpleNamespace(answer=AsyncMock(side_effect=SourceError('Qwen3 недоступна')))
         with self.db.connection:
             self.db.academic.apply(101, 'r', dict(title='Задача на сегодня', subject='Курс', duration=20), 'Тест')
         result = await self.ask('С чего начать, если у меня есть 30 минут?')

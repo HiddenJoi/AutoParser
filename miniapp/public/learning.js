@@ -738,12 +738,12 @@ export async function mountGraph(ctx) {
   }
   function modelStatus() {
     const count = ai.total > ai.indexed ? ' · Обработано ' + ai.indexed + ' из ' + ai.total : '';
-    const pending = progress == null ? 'Локальная модель ищет связи…' : 'Локальный анализ · ' + progress + '%';
+    const pending = progress == null ? 'E5 small ищет связи…' : 'E5 small · локальный анализ ' + progress + '%';
     const model = ai.model === 'intfloat/multilingual-e5-small' ? 'E5 small · локально' : ai.model;
     showReason.textContent = loading ? pending
-      : ai.available ? [model || 'Локальная модель', 'Тегов ' + (ai.tags?.length || 0),
+      : ai.available ? [model || 'E5 small · локально', 'Тегов ' + (ai.tags?.length || 0),
         'Связей ИИ ' + (ai.edges?.length || 0)].join(' · ') + count
-        : (ai.reason || 'Локальная модель недоступна.') + ' Ручные связи работают.';
+        : (ai.reason || 'Поиск по смыслу E5 недоступен.') + ' Ручные связи работают.';
     aiSwitch.hidden = !ai.available;
     tagNodes.disabled = !ai.available || !useAI.checked || !ai.tags?.length;
     restore.hidden = !ai.rejected?.length;
@@ -943,7 +943,10 @@ export async function mountGraph(ctx) {
     renderInfo(index.get(selected));
     renderDirectory();
     modelStatus();
-    if (digests) showReason.textContent = deck.label;
+    if (digests) {
+      showReason.textContent = deck.label;
+      showReason.title = deck.label;
+    }
     if (digests && !all.length && deck.error) {
       empty.querySelector('button').hidden = false;
       empty.querySelector('button').textContent = 'Повторить';
@@ -991,6 +994,9 @@ export async function mountGraph(ctx) {
     if (!extended) {
       if (digests) {
         const rendered = group('abstract');
+        if (node.model === 'qwen3:4b-instruct') {
+          info.append(muted('Фрагменты из исходника. Ключевые места выделила ' + (ctx.localModel || 'Qwen3 4B Instruct') + '.'));
+        }
         if (ctx.renderMarkup) ctx.renderMarkup(rendered, node.body);
         else rendered.textContent = node.body;
         info.append(rendered);

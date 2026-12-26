@@ -69,7 +69,7 @@ class CommandLine(unittest.TestCase):
             self.out.seek(0)
             self.out.truncate()
             self.assertEqual(self.invoke('ask', 'Какая следующая пара?', '--local'), 0)
-            self.assertIn('0.000000 USD', self.out.getvalue())
+            self.assertIn('Модель: локальные данные', self.out.getvalue())
 
     def test_bad_owner_and_unavailable_sources_exit_cleanly(self):
         with patch.dict(os.environ, TELEGRAM_OWNER_ID='-1'), self.assertLogs(cli.LOG, 'ERROR'):

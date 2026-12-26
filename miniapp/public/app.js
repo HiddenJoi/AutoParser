@@ -13,6 +13,8 @@ const telegram = window.Telegram?.WebApp;
 const content = document.querySelector('#content');
 const themePicker = document.querySelector('#theme');
 const tabs = document.querySelectorAll('[data-tab]');
+const localModel = 'Qwen3 4B Instruct';
+const preview = document.documentElement.hasAttribute('data-preview');
 const moscowTime = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow',
 });
@@ -439,6 +441,69 @@ async function api(path, options = {}) {
   return result;
 }
 
+// A CPU job can outlive its view. Count elapsed time, not estimated progress,
+// and stop updating the clock immediately when its view is replaced.
+function showLocalProgress(target, message, started = Date.now()) {
+  const signal = request?.signal;
+  const line = element('span', 'local-progress');
+  line.setAttribute('role', 'status');
+  const label = element('span', '', message);
+  const elapsed = element('span', 'local-elapsed');
+  elapsed.setAttribute('aria-hidden', 'true');
+  line.append(label, elapsed);
+  target.replaceChildren(line);
+  let long = false;
+  function tick() {
+    const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
+    elapsed.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    if (!long && seconds >= 15) {
+      long = true;
+      label.textContent = message + ' На процессоре это может занять несколько минут.';
+    }
+  }
+  tick();
+  const timer = setInterval(() => line.isConnected ? tick() : stop(), 1000);
+  function stop() {
+    clearInterval(timer);
+    signal?.removeEventListener('abort', stop);
+    line.remove();
+  }
+  signal?.addEventListener('abort', stop, { once: true });
+  return stop;
+}
+
+function localFailure(error) {
+  if ([408, 502, 504, 524].includes(error.status) || error instanceof TypeError) {
+    return 'Связь с локальным ботом прервалась. Обработка могла продолжиться. Проверь соединение перед повтором.';
+  }
+  if (error.status === 503) return localModel + ' недоступна. Проверь запуск локальной модели.';
+  if (error.status === 429) return 'Локальная модель занята. Повтори запрос позже.';
+  if (error.status >= 500) return 'Не удалось получить ответ от локального бота. Проверь его работу.';
+  return error.message || 'Не удалось получить ответ.';
+}
+
+// Reopening an exercise while the first request is running may attach to it.
+// Neither the input nor the result is persisted in the browser.
+const analyses = new Map();
+async function localAnalysis(path, body, status, message) {
+  const key = JSON.stringify([path, body]);
+  if (!analyses.has(key)) {
+    const result = api(path, { body }).finally(() => analyses.delete(key));
+    analyses.set(key, { result, started: Date.now() });
+  }
+  const job = analyses.get(key);
+  const stop = showLocalProgress(status, message, job.started);
+  try {
+    const result = await job.result;
+    if (path === '/api/tutor' && !result.answer && !result.answer_html) {
+      throw new Error('Локальная модель не вернула разбор.');
+    }
+    return result;
+  } catch (error) {
+    throw new Error(localFailure(error));
+  } finally { stop(); }
+}
+
 function openTab(next, item = null, question = '', course = null) {
   studio.go(next, { item, question, course });
 }
@@ -481,7 +546,7 @@ function submit(form, title, handler) {
     control.disabled = true;
     status.textContent = 'Обработка…';
     try {
-      status.textContent = await handler() || '';
+      status.textContent = await handler(status) || '';
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -965,7 +1030,7 @@ function showPlan() {
   dialog.showModal();
 }
 
-function showInbox({ items, ai_enabled, spend }) {
+function showInbox({ items, ai_enabled }) {
   const target = selectedItem;
   heading('Входящие');
   const form = element('form', 'card student-form');
@@ -1008,22 +1073,26 @@ function showInbox({ items, ai_enabled, spend }) {
     extract.append(element('h2', '', 'Разобрать заметку'));
     const subjectName = input(extract, 'Предмет', 'subject', 'text', target?.subject);
     subjectName.required = true;
+    subjectName.maxLength = 100;
     const note = input(extract, 'Текст заметки', 'text', 'textarea');
     note.required = true;
+    note.maxLength = 3000;
     const reference = input(extract, 'Дата объявления', 'reference_date', 'date');
     const getPage = addPdfPreview(extract, note);
-    extract.append(element('p', 'subject', 'Для разбора текст заметки отправляется в OpenAI.'));
-    submit(extract, 'Предложить изменение', async () => {
-      const result = await api('/api/imports', { body: { mode: 'extract', target_id: target?.id,
-        subject: subjectName.value, text: note.value, reference_date: reference.value, page: getPage() } });
+    extract.append(element('p', 'subject', localModel + ' разберёт заметку на компьютере с ботом. Проверь предложенные поля перед сохранением.'));
+    submit(extract, 'Предложить изменение', async status => {
+      const result = await localAnalysis('/api/imports', { mode: 'extract', target_id: target?.id,
+        subject: subjectName.value, text: note.value, reference_date: reference.value, page: getPage() },
+        status, 'Qwen3 разбирает заметку…');
       if (!result.decision && extract.isConnected) render(true);
       return result.decision === 'reject' ? 'Этот вариант уже отклонён.' : 'Предложение готово.';
     });
-    content.append(extract, element('p', 'subject', `AI за месяц · импорт $${(spend.import || 0).toFixed(3)} · вопросы $${(spend.assistant || 0).toFixed(3)}`));
-  }
+    content.append(extract);
+  } else if (!preview) content.append(element('p', 'subject', 'Локальный разбор заметок отключён. Задания можно добавить вручную.'));
   for (const item of items) {
     const review = element('form', 'card student-form');
     review.append(element('h2', '', item.target_id ? 'Предложено уточнение' : 'Предложено задание'),
+      element('p', 'subject', 'Сверь поля с исходной заметкой. Изменения вступят в силу после принятия.'),
       renderMathText(element('blockquote', 'student-text'), item.evidence));
     const source = sourceLink(item.fields.url, item.fields.title || 'Объявление');
     if (source) review.append(source);
@@ -1074,6 +1143,22 @@ function addPdfPreview(form, text) {
   return () => preview?.text.includes(text.value.trim()) ? preview.page : undefined;
 }
 
+function answerOrigin(result) {
+  if (preview) return 'Демонстрационные данные';
+  const generated = result.model === 'qwen3:4b-instruct';
+  let origin;
+  if (generated) origin = localModel + ' · локальный разбор';
+  else if (result.model) origin = 'Ответ модели';
+  else if (result.status === 'insufficient') origin = 'Недостаточно данных';
+  else if (result.status === 'clarification' || result.choices?.length) origin = 'Уточнение';
+  else origin = result.sources?.length ? 'По данным источников' : 'Локальные данные';
+  // A model call can select a source without authoring the answer.
+  if (!result.model && result.model_calls > 0) origin += ' · запрос к Qwen3';
+  if (result.retrieval_model) origin += result.retrieval_model === 'intfloat/multilingual-e5-small'
+    ? ' · поиск по смыслу E5' : ' · поиск по смыслу';
+  return origin;
+}
+
 function renderAnswer(container, result) {
   const body = element('div', 'answer-markdown');
   // Markdown can consume LaTeX escapes and underscores. The API returns raw
@@ -1096,7 +1181,9 @@ function renderAnswer(container, result) {
     body.classList.add('student-text');
     renderMathText(body, text);
   }
-  container.replaceChildren(body);
+  const origin = element('p', 'subject response-origin', answerOrigin(result));
+  if (result.model) origin.classList.add('model-answer');
+  container.replaceChildren(body, origin);
 }
 
 function expandableResult(label, load) {
@@ -1235,7 +1322,13 @@ function studyStatus() {
       lines.push(name + ' · ' + (row?.error || (row?.checked ? displayDate(row.checked) : 'нет данных')));
     }
     lines.push('Wiki · проверено курсов — ' + status.wiki.filter(s => !s.stale).length);
-    if (status.local_model) lines.push('Поиск по смыслу · локально на CPU');
+    if (preview) lines.push('Демонстрация · генерация ответов отключена');
+    else if (status.ai_enabled != null) {
+      const name = status.ai_model && status.ai_model !== 'qwen3:4b-instruct' ? 'Локальная модель' : localModel;
+      lines.push(name + (status.ai_enabled ? ' · настроена на компьютере с ботом' : ' · отключена'));
+    }
+    if (status.local_model) lines.push('E5 small · локальный поиск по смыслу');
+    else if (!preview) lines.push('Поиск по смыслу E5 отключён');
     for (const source of status.documents) {
       const label = {wiki: 'Файлы Wiki', 'wiki-drive': 'Папки Google Drive', user: 'Личные файлы'}[source.origin];
       lines.push((label || 'Файлы') + ' · ' + source.indexed +
@@ -1285,12 +1378,6 @@ function assistantAnswer(result) {
       }
     }
   }
-  if (Number.isFinite(result.cost_usd)) {
-    const price = result.cost_usd === 0 ? (result.model_calls ? 'Запрос к AI · $0' : 'Локально · $0') :
-      (result.cost_reserved ? 'Резерв' : 'Расход AI') + ' · $' + result.cost_usd.toFixed(6);
-    const detail = result.retrieval_model ? ' · поиск по смыслу' : '';
-    response.append(element('p', 'subject response-cost', price + detail));
-  }
   return response;
 }
 
@@ -1298,6 +1385,7 @@ async function sendChatTurn(turn) {
   const conversation = chat;
   if (turn.pending) return;
   turn.pending = true;
+  turn.started = Date.now();
   turn.error = null;
   render();
   try {
@@ -1364,10 +1452,12 @@ function showAssistant() {
       }
       log.append(response);
     } else if (turn.pending) {
-      log.append(element('p', 'student-message', 'Готовлю ответ…'));
+      const progress = element('p', 'student-message');
+      log.append(progress);
+      showLocalProgress(progress, 'Готовлю ответ локально…', turn.started);
     } else if (turn.error) {
       const message = expired && turn === last ? 'Время разговора истекло. Начни новый разговор с этим вопросом.'
-        : turn.error.status ? turn.error.message : 'Не удалось получить ответ. Проверь соединение и повтори запрос.';
+        : localFailure(turn.error);
       log.append(element('p', 'student-message', message));
       if (turn === last) {
         if (expired) log.append(button('Новый разговор', () => {
@@ -1401,7 +1491,10 @@ function showAssistant() {
   const reasoning = input(form, 'Подробный учебный разбор', 'reasoning', 'checkbox');
   reasoning.checked = chat.detailed;
   reasoning.addEventListener('change', () => { chat.detailed = reasoning.checked; });
-  form.append(element('p', 'subject', 'Для ответа OpenAI может получить твой вопрос, подходящие задания, фрагменты конспектов и записи о прошлых ошибках. Оценки и прогнозы рассчитываются локально. Подробный разбор также разрешает передать выбранные оценки по одному предмету.'));
+  form.append(element('p', 'subject', preview ?
+    'В макете ответы основаны на примерах. Локальная модель не запускается.' :
+    'Даты и оценки берутся из учебных данных. Для пояснений бот может использовать ' + localModel +
+    ', для поиска по смыслу — E5. Обе модели работают на компьютере с ботом.'));
   const send = element('button', 'action', 'Получить ответ');
   send.type = 'submit';
   send.disabled = Boolean(last?.pending);
@@ -1423,6 +1516,7 @@ function showTutor({ topics, ai_enabled }) {
   const form = element('form', 'card student-form');
   const course = input(form, 'Предмет', 'subject');
   const topic = input(form, 'Тема', 'topic');
+  course.maxLength = topic.maxLength = 100;
   course.value = routeParams.course || '';
   topic.value = routeParams.topic || '';
   course.required = topic.required = true;
@@ -1431,13 +1525,17 @@ function showTutor({ topics, ai_enabled }) {
   if (ai_enabled) {
     const excerpt = input(form, 'Выбранный фрагмент курса', 'excerpt', 'textarea');
     const work = input(form, 'Задание и моё решение для разбора', 'work', 'textarea');
-    form.append(element('p', 'subject', 'Для разбора OpenAI получает тему, выбранный материал и твоё решение.'));
-    submit(form, 'Получить задания или разбор', async () => {
-      const result = await api('/api/tutor', { body: { mode: work.value.trim() ? 'feedback' : 'diagnostic',
-        subject: course.value, topic: topic.value, excerpt: excerpt.value, work: work.value } });
-      renderAnswer(response, result);
+    excerpt.maxLength = work.maxLength = 2000;
+    form.append(element('p', 'subject', localModel + ' предложит задания по теме или разберёт твоё решение локально. Сверь подсказки с материалом курса.'));
+    submit(form, 'Получить задания или разбор', async status => {
+      const feedback = !!work.value.trim();
+      response.replaceChildren();
+      const result = await localAnalysis('/api/tutor', { mode: feedback ? 'feedback' : 'diagnostic',
+        subject: course.value, topic: topic.value, excerpt: excerpt.value, work: work.value },
+        status, feedback ? 'Qwen3 разбирает решение…' : 'Qwen3 готовит задания…');
+      if (form.isConnected) renderAnswer(response, result);
     });
-  }
+  } else if (!preview) form.append(element('p', 'subject', 'Локальный разбор отключён. Можно записать результат самопроверки.'));
   const mistake = input(form, 'Что нужно повторить', 'mistake', 'textarea');
   const resultText = element('p', 'student-message');
   resultText.setAttribute('role', 'status');
@@ -1515,7 +1613,7 @@ async function render(focus = false) {
     if (screens[tab]) {
       const root = element('section', 'studio-root');
       const ctx = { ...studio, root, api, button, element, icon, params: routeParams,
-        signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate,
+        signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate, localAnalysis, localModel,
         setDirty(value) { if (!current.signal.aborted) studio.setDirty(value); },
         graphNeighbours, renderMarkup, renderMathText, renderPassage, addOfflineControls };
       ctx.reviewAnswer = (...args) => reviewAnswer(ctx, ...args);

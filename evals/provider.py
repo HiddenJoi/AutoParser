@@ -1,123 +1,160 @@
-"""Transport for evaluation. Never read the project .env or log request headers."""
+"""Local-only assistant evaluation. No model downloads or external grading services."""
+
 import argparse
+import asyncio
+from collections import Counter
+from contextlib import asynccontextmanager
 import json
 import os
-import sqlite3
-from contextlib import closing
-from decimal import Decimal
+from pathlib import Path
+import sys
+from unittest.mock import patch
 
-import httpx
+from dotenv import dotenv_values
 
 
-def api_key():
-    key = os.getenv('EVAL_OPENAI_API_KEY')
-    if not key:
-        raise SystemExit('Set EVAL_OPENAI_API_KEY explicitly for real-model evaluation.')
-    return key
+MODEL = 'qwen3:4b-instruct'
+ROOT = Path(__file__).resolve().parents[1]
+MODEL_ENV = ('STUDENT_AI_ENABLED', 'STUDENT_AI_SERVER', 'STUDENT_AI_GGUF', 'STUDENT_AI_THREADS')
+
+
+class EvaluationError(RuntimeError):
+    """Only non-sensitive diagnostics may be written to a report."""
+
+
+class FixtureRuntime:
+    """Exercise the real assistant protocol without access to the corpus or an inference service."""
+
+    async def complete(self, payload, *, background=False):
+        forced = payload.get('tool_choice')
+        name = forced.get('function', {}).get('name') if isinstance(forced, dict) else None
+        message = dict(role='assistant', content='[fixture runtime]')
+        if name:
+            message.update(content=None, tool_calls=[dict(id='fixture', type='function',
+                                                         function=dict(name=name, arguments='{}'))])
+        return dict(choices=[dict(message=message, finish_reason='tool_calls' if name else 'stop')],
+                    usage=dict(prompt_tokens=0, completion_tokens=0))
+
+    async def aclose(self):
+        pass
 
 
 class Meter:
-    def __init__(self, mode, rates, budget, ledger=None):
+    """Inspect one dialogue at the local runtime boundary, never retain prompts or model outputs."""
+
+    def __init__(self, mode, blocked=()):
+        if mode not in ('local', 'stub', 'offline'):
+            raise EvaluationError('Expected local, offline or stub evaluation')
         self.mode = mode
-        self.rates = rates
-        self.budget = budget
-        self.total = Decimal(0)
-        self.requests = []
-        self.billed_tokens = [0, 0]
+        self.blocked = blocked
+        self.reset()
+
+    def reset(self):
+        self.models = Counter()
+        self.input_tokens = self.output_tokens = 0
+        self.private = True
+        self.tools = False
         self.failure = None
-        self.ledger = ledger if mode == 'real' else None
-        if self.ledger:
-            self.ledger.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.ledger)) as db, db:
-                db.execute('CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), '
-                           'limit_nanos INTEGER NOT NULL, used_nanos INTEGER NOT NULL)')
-                limit = int(self.budget * 1_000_000_000)
-                db.execute('INSERT OR IGNORE INTO budget VALUES (1,?,0)', (limit,))
-                if db.execute('SELECT limit_nanos FROM budget').fetchone()[0] != limit:
-                    raise ValueError('Use the original cap for this shared budget')
-        self.transport = httpx.AsyncHTTPTransport(retries=0) if mode == 'real' else None
 
-    def account(self, amount):
-        if self.ledger:
-            units = int(amount * 1_000_000_000)
-            with closing(sqlite3.connect(self.ledger)) as db, db:
-                allowed = db.execute('UPDATE budget SET used_nanos=used_nanos+? '
-                                     'WHERE id=1 AND used_nanos+? <= limit_nanos', (units, units))
-                if not allowed.rowcount:
-                    return False
-        elif self.total + amount > self.budget:
-            return False
-        self.total += amount
-        return True
+    @property
+    def calls(self):
+        return self.models.total()
 
-    def stop(self, reason):
-        self.failure = reason
-        raise httpx.TransportError(reason)
-
-    async def send(self, request):
+    def check(self):
         if self.failure:
-            self.stop(self.failure)
-        if request.url != httpx.URL('https://api.openai.com/v1/responses'):
-            raise RuntimeError('Unexpected provider endpoint')
-        data = json.loads(request.content)
-        if self.mode == 'stub':
-            self.requests.append(data)
-            # This double measures wiring only. It has no access to the oracle or fixtures.
-            forced = data.get('tool_choice')
-            output = ([dict(type='function_call', name=forced['name'], arguments='{}', call_id='stub')]
-                      if isinstance(forced, dict) and forced.get('name') else
-                      [dict(type='message', content=[dict(type='output_text', text='[fixture transport]')])])
-            return httpx.Response(200, json=dict(status='completed', output=output,
-                                                 usage=dict(input_tokens=0, output_tokens=0)))
-        inbound, outbound = map(Decimal, self.rates[data['model']])
-        reserve = (inbound * (len(request.content) + 512) + outbound * data['max_output_tokens']) / 1_000_000
-        if not self.account(reserve):
-            self.stop('Evaluation USD cap reached before request')
-        self.requests.append(data)
-        try:
-            response = await self.transport.handle_async_request(request)
+            raise EvaluationError(self.failure)
+
+    def verify_reply(self, payload, before):
+        self.check()
+        if payload.get('cost_usd') or payload.get('cost_reserved'):
+            raise EvaluationError('Unexpected charge in local evaluation')
+        claimed = payload.get('model_calls', 0)
+        if type(claimed) is not int or claimed != self.calls - before:
+            raise EvaluationError('Assistant and local runtime disagree about model calls')
+
+    def observe(self, complete):
+        async def measured(payload, *, background=False):
+            self.check()
+            if payload.get('model') != MODEL:
+                self.failure = 'Unexpected local model'
+                self.check()
+            self.models['fixture' if self.mode == 'stub' else MODEL] += 1
+            if self.blocked:
+                trace = json.dumps(payload, ensure_ascii=False)
+                self.private &= not any(value in trace for value in self.blocked)
+            self.tools |= bool(payload.get('tools'))
             try:
-                raw = await response.aread()
-            finally:
-                await response.aclose()
-        except httpx.RequestError as exc:
-            self.stop('Transport error: ' + type(exc).__name__)
-        if response.status_code != 200:
-            if response.status_code in (400, 401, 403, 404, 429):
-                self.account(-reserve)
-            self.stop(f'Provider HTTP {response.status_code}')
+                reply = await complete(payload, background=background)
+            except Exception as exc:
+                self.failure = 'Local runtime failed: ' + type(exc).__name__
+                raise
+            usage = reply.get('usage') if isinstance(reply, dict) else None
+            if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0
+                                               for key in ('prompt_tokens', 'completion_tokens')):
+                if self.input_tokens is not None:
+                    self.input_tokens += usage['prompt_tokens']
+                    self.output_tokens += usage['completion_tokens']
+            else:
+                self.input_tokens = self.output_tokens = None
+            return reply
+        return measured
+
+
+def local_settings(root):
+    """Only opt-in live commands read model paths from the selected checkout."""
+    values = dotenv_values(root / '.env', interpolate=False)
+    return {key: values[key] for key in MODEL_ENV if key not in os.environ and values.get(key) is not None}
+
+
+@asynccontextmanager
+async def evaluation_ai(meter, root=ROOT):
+    if meter.mode == 'offline':
+        yield None
+        return
+    from autoparser.student_ai import StudentAI
+
+    if getattr(StudentAI, 'local', False) is not True:
+        raise EvaluationError('This checkout does not support local Qwen')
+    if meter.mode == 'stub':
+        ai = StudentAI(FixtureRuntime())
+    else:
         try:
-            usage = json.loads(raw)['usage']
-            inp, out = usage['input_tokens'], usage['output_tokens']
-            if type(inp) is not int or type(out) is not int or min(inp, out) < 0:
-                raise ValueError
-        except (KeyError, TypeError, ValueError):
-            self.stop('Provider returned incomplete usage; reservation retained')
-        self.billed_tokens[0] += inp
-        self.billed_tokens[1] += out
-        if not self.account((inbound * inp + outbound * out) / 1_000_000 - reserve):
-            self.stop('Provider usage exceeded its reservation')
-        return httpx.Response(200, content=raw)
-
-
-def preflight():
-    parser = argparse.ArgumentParser(description='Check one Responses API model using a tiny paid request.')
-    parser.add_argument('--model', required=True)
-    model = parser.parse_args().model
+            with patch.dict(os.environ, local_settings(root)):
+                ai = StudentAI.configured(None, None)
+        except (OSError, ValueError) as exc:
+            raise EvaluationError('Invalid local Qwen settings: ' + type(exc).__name__) from None
+        if ai is None:
+            raise EvaluationError('Enable STUDENT_AI_ENABLED and set STUDENT_AI_SERVER and STUDENT_AI_GGUF')
     try:
-        response = httpx.post('https://api.openai.com/v1/responses', timeout=30,
-                              headers={'Authorization': 'Bearer ' + api_key()},
-                              json={'model': model, 'input': 'Reply OK.', 'max_output_tokens': 32, 'store': False})
-        response.raise_for_status()
-        data = response.json()
-        print(json.dumps({'model': model, 'status': data.get('status'), 'usage': data.get('usage') or {}}))
-        return int(data.get('status') not in ('completed', 'incomplete'))
-    except httpx.HTTPStatusError as exc:
-        print(f'Provider returned HTTP {exc.response.status_code}')
-    except httpx.RequestError as exc:
-        print(f'Provider transport failed ({type(exc).__name__})')
-    return 1
+        if ai.local is not True or ai.extraction_model != MODEL or ai.reasoning_model != MODEL:
+            raise EvaluationError('Only the local qwen3:4b-instruct model is supported')
+        # One process per suite. The readiness probe has no student data and is excluded from trial metrics.
+        with patch.object(ai.runtime, 'complete', meter.observe(ai.runtime.complete)):
+            if meter.mode == 'local':
+                try:
+                    text = await ai.generate('Ответь одним словом.', 'Напиши ОК.', max_tokens=16)
+                except Exception as exc:
+                    raise EvaluationError(meter.failure or 'Local probe failed: ' + type(exc).__name__) from None
+                if not meter.calls or not isinstance(text, str) or not text.strip():
+                    raise EvaluationError('Local probe did not return a response')
+                meter.reset()
+            yield ai
+            meter.check()
+    finally:
+        await ai.aclose()
+
+
+async def preflight():
+    sys.path.insert(0, str(ROOT))
+    try:
+        async with evaluation_ai(Meter('local')):
+            print(json.dumps(dict(model=MODEL, status='ready')))
+    except EvaluationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    raise SystemExit(preflight())
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    raise SystemExit(asyncio.run(preflight()))

@@ -5,19 +5,17 @@ import sys
 import unittest
 from argparse import Namespace
 from contextlib import redirect_stdout, redirect_stderr
-from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from autoparser.config import Sources
 from autoparser.store import Database
-from evals import compare, pad_audit, pad_check, run_pad
+from autoparser.student_ai import StudentAI
+from evals import compare, pad_audit, pad_check, rescore, run, run_pad
+from evals.provider import MODEL, FixtureRuntime
 
 ROOT = Path(__file__).resolve().parents[1]
-# The standalone evaluation commands also support being run by file name.
-with patch.object(sys, 'path', [str(ROOT / 'evals'), *sys.path]):
-    from evals import rescore, run
 
 
 class Evaluations(unittest.IsolatedAsyncioTestCase):
@@ -83,11 +81,10 @@ class Evaluations(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(pad_audit.matches_time(line, dict(deadline='2027-01-11T13:00', title='Анализ')))
 
     async def test_synthetic_runner_has_no_model_spending_and_does_not_overwrite_results(self):
-        with patch.object(sys, 'path', [str(ROOT / 'evals'), *sys.path]), redirect_stdout(io.StringIO()):
+        with patch.object(sys, 'path', sys.path.copy()), redirect_stdout(io.StringIO()):
             for suite in ['smoke', 'holdout']:
                 args = Namespace(suite=suite, app_root=ROOT, provider='offline', output=self.directory / (suite + '.json'),
-                                 model='offline', detail_model='offline', max_usd=Decimal('1'), mode='normal',
-                                 limit=0 if suite == 'smoke' else 2, budget_ledger=None)
+                                 mode='normal', limit=0 if suite == 'smoke' else 2)
                 code = await run.run(args)
                 result = json.loads(args.output.read_text(encoding='utf8'))
                 self.assertEqual(code, 0)
@@ -96,8 +93,94 @@ class Evaluations(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result['total']['privacy_errors'], 0)
                 self.assertEqual(result['total']['model_calls'], 0)
                 self.assertEqual(result['budget_charged_usd'], 0)
+                self.assertEqual(result['models'], [])
+                self.assertFalse(result['model_ready'])
                 with self.assertRaisesRegex(SystemExit, 'already exists'):
                     await run.run(args)
+
+    async def test_stub_and_simulated_local_runs_are_distinguishable(self):
+        runtime = FixtureRuntime()
+        runtime.aclose = AsyncMock()
+        with patch.object(sys, 'path', sys.path.copy()), redirect_stdout(io.StringIO()), \
+                patch('evals.provider.local_settings', return_value={}), \
+                patch.object(StudentAI, 'configured', return_value=StudentAI(runtime)) as configured:
+            for provider in ('stub', 'local'):
+                path = self.directory / (provider + '.json')
+                args = Namespace(suite='smoke', app_root=ROOT, provider=provider, output=path, mode='detailed', limit=0)
+                self.assertEqual(await run.run(args), 0)
+                result = json.loads(path.read_text(encoding='utf8'))
+                self.assertEqual(result['models'], [MODEL] if provider == 'local' else ['fixture'])
+                self.assertEqual(result['model_ready'], provider == 'local')
+                self.assertFalse(result['accepted'])
+                self.assertEqual(result['total']['trials'], 5)
+                self.assertEqual(result['total']['estimated_usd'], 0)
+                self.assertEqual(result['total']['privacy_errors'], 0)
+                self.assertEqual(result['total']['model_calls'], sum(row['calls'] for row in result['rows']))
+                self.assertNotIn('messages', result['rows'][0])
+            configured.assert_called_once_with(None, None)
+            runtime.aclose.assert_awaited_once()
+
+    async def test_broken_probe_marks_report_incomplete_without_private_diagnostics(self):
+        runtime = FixtureRuntime()
+        runtime.aclose = AsyncMock()
+        runtime.complete = AsyncMock(side_effect=RuntimeError('sensitive-marker'))
+        path = self.directory / 'interrupted.json'
+        args = Namespace(suite='smoke', app_root=ROOT, provider='local', output=path, mode='normal', limit=0)
+        with patch.object(sys, 'path', sys.path.copy()), redirect_stderr(io.StringIO()) as stderr, \
+                patch('evals.provider.local_settings', return_value={}), \
+                patch.object(StudentAI, 'configured', return_value=StudentAI(runtime)):
+            self.assertEqual(await run.run(args), 2)
+        raw = path.read_text(encoding='utf8')
+        result = json.loads(raw)
+        self.assertNotIn('sensitive-marker', raw + stderr.getvalue())
+        self.assertFalse(result['model_ready'])
+        self.assertFalse(result['complete'])
+        self.assertFalse(result['accepted'])
+        self.assertEqual(result['rows'], [])
+        runtime.complete.assert_awaited_once()
+        runtime.aclose.assert_awaited_once()
+
+    async def test_pad_uses_synthetic_copy_and_omits_private_content_in_local_mode(self):
+        path = self.directory / 'fixture.json'
+        path.write_text(json.dumps([['Тема', 'Объясни что такое вектор', [], '']]), encoding='utf8')
+        args = Namespace(live=True, database=None, questions=path, output=self.directory / 'out.json', show_public=True)
+        runtime = FixtureRuntime()
+        runtime.aclose = AsyncMock()
+        with patch.object(pad_check, 'snapshot_copy', return_value=(self.db, Sources(), 91)), \
+                patch('evals.provider.local_settings', return_value={}), \
+                patch.object(StudentAI, 'configured', return_value=StudentAI(runtime)), \
+                redirect_stdout(io.StringIO()) as output:
+            # The intentionally empty timetable prevents acceptance of the synthetic snapshot.
+            self.assertEqual(await pad_check.main(args), 1)
+        report = json.loads(args.output.read_text(encoding='utf8'))
+        self.assertEqual((report['provider'], report['model'], report['unauthorized_http']), ('local', MODEL, 401))
+        self.assertEqual(report['total']['total_usd'], 0)
+        self.assertNotIn('answer', report['rows'][0])
+        self.assertNotIn('[fixture runtime]', output.getvalue())
+        runtime.aclose.assert_awaited_once()
+
+    async def test_pad_summary_uses_one_runtime_but_no_generation_in_group_audit(self):
+        first = self.directory / 'pad_questions.json'
+        second = self.directory / 'pad_extended.json'
+        for path, topic in ((first, 'вектор'), (second, 'массив')):
+            path.write_text(json.dumps([['Тема', 'Объясни что такое ' + topic, [], '']]), encoding='utf8')
+        args = Namespace(live=True, database=None, output_dir=self.directory / 'summaries')
+        runtime = FixtureRuntime()
+        runtime.aclose = AsyncMock()
+        with patch.object(run_pad, 'snapshot_copy', return_value=(self.db, Sources(), 91)), \
+                patch.object(run_pad, 'QUESTIONS', first), patch.object(run_pad, 'HERE', self.directory), \
+                patch('evals.provider.local_settings', return_value={}), redirect_stdout(io.StringIO()), \
+                patch.object(StudentAI, 'configured', return_value=StudentAI(runtime)) as configured:
+            self.assertEqual(await run_pad.main(args), 1)
+        configured.assert_called_once_with(None, None)
+        runtime.aclose.assert_awaited_once()
+        summary = json.loads((args.output_dir / 'pad-summary.json').read_text(encoding='utf8'))
+        groups = json.loads((args.output_dir / 'pad-groups.json').read_text(encoding='utf8'))
+        self.assertEqual(summary['question_reports'], ['pad-qwen.json', 'pad-extended-qwen.json'])
+        self.assertEqual(summary['total']['total'], 2)
+        self.assertEqual(summary['total']['model_calls'], 2)
+        self.assertEqual(summary['total']['total_usd'], 0)
+        self.assertEqual(groups['provider'], 'offline')
 
     def test_replay_preserves_denials_and_comparison_rejects_mismatched_corpora(self):
         rows = [{'case': t.case, 'family': t.family, 'state': t.state, 'phrase': t.phrase,

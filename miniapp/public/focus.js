@@ -117,13 +117,13 @@ export async function mountFocus(ctx) {
         if (window.innerWidth < 920) alongside.scrollIntoView({ block: 'start' });
       }, 'desk-ref');
       open.append(icon(ctx.kinds[row.kind][1]), el('span', '', row.title),
-        el('small', '', direct(row) ? 'Связано' : similar(row) ? 'По смыслу · ИИ' : 'По предмету'));
+        el('small', '', direct(row) ? 'Связано' : similar(row) ? 'По смыслу · E5' : 'По предмету'));
       related.append(open);
     }
     for (const topic of [...linked, ...recommendations].filter(r => r.kind === 'topic')) {
       const open = button(topic.title, () => ctx.resource(topic), 'desk-ref');
       open.prepend(icon('graph'));
-      if (!direct(topic)) open.append(el('small', '', 'По смыслу · ИИ'));
+      if (!direct(topic)) open.append(el('small', '', 'По смыслу · E5'));
       related.append(open);
     }
     if (related.children.length === 1) related.append(el('p', 'subject', 'Выбери документ или создай заметку в соседней панели.'));

@@ -12,7 +12,7 @@ from .assistant_chat import Conversations, StudyAssistant
 from .assistant_lookup import search_terms
 from .answer_format import answer_payload
 from .grade_questions import scenario_data
-from .model import SourceError, https_url, now_moscow, parse_deadline
+from .model import SourceError, https_url, parse_deadline
 from .student_ai import measure_request
 from .student_notices import preferences, set_preferences
 from .student_planning import make_plan
@@ -67,9 +67,8 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
     study_assistant = StudyAssistant(database, sources, owner_id, personal_owner_id, ai, provider_access)
 
     async def proposals(request):
-        usage = ai.usage(now_moscow().strftime('%Y-%m')) if ai else {}
         return web.json_response({'items': state.pending(owner_id), 'ai_enabled': ai is not None,
-                                  'spend': {name: units / 1_000_000 for name, units in usage.items()}})
+                                  'spend': {}, 'ai_model': getattr(ai, 'extraction_model', None)})
 
     async def imports(request):
         body = await json_object(request)
@@ -111,7 +110,7 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
         if mode != 'extract':
             raise SourceError('Выбери ручной ввод или разбор заметки')
         if not ai:
-            raise web.HTTPServiceUnavailable(reason='AI не настроен. Доступен ручной ввод.')
+            raise web.HTTPServiceUnavailable(reason='Qwen3 4B не настроена. Доступен ручной ввод.')
         note, subject = body.get('text'), body.get('subject')
         if (not isinstance(note, str) or not note.strip() or len(note) > 3000 or
                 not isinstance(subject, str) or not subject.strip() or len(subject) > 100):
@@ -254,7 +253,7 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
                 raise SourceError('Проверь результат и заметку об ошибке')
             return web.json_response({'review_on': state.study_attempt(owner_id, subject, topic, result, mistake.strip())})
         if not ai:
-            raise web.HTTPServiceUnavailable(reason='Для диагностики нужно настроить OpenAI.')
+            raise web.HTTPServiceUnavailable(reason='Для диагностики укажи пути к локальной Qwen3 4B Instruct и llama-server.')
         mode = body.get('mode')
         if mode not in ('diagnostic', 'feedback'):
             raise SourceError('Выбери диагностику или разбор')

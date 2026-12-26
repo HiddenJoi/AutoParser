@@ -89,7 +89,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         tools = StudyTools(self.db, Sources(), UID, UID, [], False, None)
         self.assertTrue(tools.changes())
         self.assertTrue(tools.assignments())
-        tools.cloud_scope = True
+        tools.model_scope = True
         self.assertFalse(tools.changes())
         self.assertFalse(tools.assignments())
         self.db.study.bind(UID, 'new')

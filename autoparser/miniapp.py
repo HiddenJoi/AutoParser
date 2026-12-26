@@ -195,9 +195,9 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
     app.router.add_get('/api/items/{id}', item_detail, allow_head=False)
     app.router.add_post('/api/items/{id}/status', item_status)
     add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
-    add_hse_routes(app, database, owner_id, json_object)
+    add_hse_routes(app, database, owner_id, json_object, ai=ai)
     add_graph_routes(app, database, owner_id, json_object)
-    add_flashcard_routes(app, database, owner_id, json_object)
+    add_flashcard_routes(app, database, owner_id, json_object, ai=ai)
     add_workspace_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
     for add_routes in (add_schedule_routes, add_performance_routes, add_learning_routes):
         add_routes(app, database, sources, owner_id, personal_owner_id, json_object)

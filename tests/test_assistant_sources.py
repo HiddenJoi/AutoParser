@@ -5,6 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+
+from qwen_fixture import call, completion, message, model
 from aiohttp.test_utils import TestClient, TestServer
 
 from autoparser.config import GradeSheet, Metric, Sources
@@ -12,7 +14,6 @@ from autoparser.miniapp import make_miniapp
 from autoparser.model import Grade
 from autoparser.profiles import grade_signature
 from autoparser.store import Database
-from autoparser.student_ai import StudentAI
 from autoparser.wiki_reference import refresh_references, search_references
 from test_miniapp import ORIGIN, OTHER, OWNER, TOKEN, signed_data
 
@@ -53,9 +54,9 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
         self.save(self.cpp, [Grade('cw2', 'CW2', '0', '10'), Grade('final', 'Final', '7')])
         self.save(self.math, [Grade('quiz', 'Quiz', '4')])
         self.requests = []
-        transport = httpx.AsyncClient(transport=httpx.MockTransport(self.openai))
+        transport = httpx.AsyncClient(transport=httpx.MockTransport(self.reply))
         self.addAsyncCleanup(transport.aclose)
-        ai = StudentAI(transport, self.db.connection, 'test')
+        ai = model(transport)
         self.api = TestClient(TestServer(make_miniapp(self.db, self.sources, TOKEN, OWNER, ORIGIN, OWNER, ai)))
         self.addAsyncCleanup(self.api.close)
         await self.api.start_server()
@@ -63,15 +64,12 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
     def save(self, sheet, grades):
         self.db.save_grades(sheet.id, OWNER, grade_signature(sheet), '', None, sheet.course, grades, automatic=True)
 
-    def openai(self, request):
+    def reply(self, request):
         data = json.loads(request.content)
         self.requests.append(data)
         choice = data.get('tool_choice')
-        if choice:
-            output = [{'type': 'function_call', 'name': choice['name'], 'call_id': 'test', 'arguments': '{}'}]
-        else:
-            output = [{'type': 'message', 'content': [{'type': 'output_text', 'text': '**Объяснение**'}]}]
-        return httpx.Response(200, json={'status': 'completed', 'output': output})
+        output = call(choice['function']['name']) if choice else message('**Объяснение**')
+        return httpx.Response(200, json=completion(output))
 
     async def ask(self, question, **options):
         result = await self.api.post('/api/assistant', json={'question': question, **options},
@@ -79,7 +77,7 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, 200)
         return await result.json()
 
-    async def test_grade_visibility_and_cloud_scope(self):
+    async def test_grade_visibility_and_model_scope(self):
         for question, expected in [('Что у меня по C++?', 'CW2 · 0/10'),
                                    ('Сколько за вторую контрольную?', 'CW2 · 0/10'),
                                    ('Какая у меня итоговая?', 'Final · 7')]:
@@ -131,7 +129,7 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
                 ('Какой проходной балл по экономике?', 'after normalization'),
             ):
                 response = await self.ask(question)
-                self.assertIn(expected, self.requests[-1]['input'][0]['content'])
+                self.assertIn(expected, self.requests[-1]['messages'][1]['content'])
                 self.assertIn('#', response['sources'][0]['url'])
                 self.assertIn('копия зеркала', response['sources'][0]['title'])
             failed = True
@@ -139,8 +137,8 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
         result = await self.ask('Как считается итог по матанализу?')
         self.assertIn('обновление не удалось', result['sources'][0]['title'])
         self.assertEqual(len(self.requests), 4)
-        self.assertEqual(self.requests[0]['tools'], [])
-        self.assertIn('arithmetic rounding', self.requests[-1]['input'][0]['content'])
+        self.assertEqual(self.requests[0].get('tools', []), [])
+        self.assertIn('arithmetic rounding', self.requests[-1]['messages'][1]['content'])
         self.assertNotIn('private-book', str(self.requests))
         self.assertIn('wiki.cs.hse.ru', requests)
         self.assertIn('wikics.site', requests)
@@ -155,8 +153,8 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
         ], 'https://wiki.cs.hse.ru/calculus', None)
         await self.ask('Как считается итог по C++?', reasoning=True)
         for request in self.requests:
-            self.assertEqual(request['tools'], [])
-            self.assertEqual(request['model'], 'gpt-6-luna')
+            self.assertEqual(request.get('tools', []), [])
+            self.assertEqual(request['model'], 'qwen3:4b-instruct')
             self.assertNotIn('CW2', str(request))
             self.assertNotIn('private-book', str(request))
         self.db.academic.save_material(OWNER, 'Labs', 'C++', 'Личный конспект Labs', None, None)
@@ -184,7 +182,7 @@ class AssistantSourcesTests(unittest.IsolatedAsyncioTestCase):
         self.db.save_wiki_reference('cpp', sections, 'https://example.test/', None)
         question = 'Что говорит Wiki об оценках по C++ за семестр 2?'
         response = await self.ask(question)
-        facts = json.loads(self.requests[-1]['input'][0]['content'])['wiki_sections']
+        facts = json.loads(self.requests[-1]['messages'][1]['content'])['wiki_sections']
         text = '\n'.join(row['text'] for row in facts)
         self.assertIn('Oral exam counts twice', text)
         self.assertIn('2 | 60%', text)

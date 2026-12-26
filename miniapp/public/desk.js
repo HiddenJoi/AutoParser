@@ -83,7 +83,7 @@ function relatedByModel(ctx, list, data, ref) {
   queueMicrotask(async () => {
     const result = await graphNeighbours(ctx, data, ref, () => auto.isConnected);
     if (!result || (!result.tags.length && !result.neighbours.length)) return;
-    auto.prepend(el('h3', '', 'По смыслу · ИИ'));
+    auto.prepend(el('h3', '', 'По смыслу · E5'));
     if (result.tags.length) {
       const labels = el('div', 'desk-keywords');
       for (const name of result.tags) labels.append(ctx.button('#' + name, () => go(name)));
@@ -553,20 +553,19 @@ export async function reviewAnswer(ctx, holder, roundId, ticketId) {
     work.value = review.answer.slice(0, 2000);
     work.maxLength = 2000;
     work.setAttribute('aria-label', 'Ответ для проверки');
-    actions.before(el('p', 'subject', 'Проверь текст перед отправкой. OpenAI получит вопрос, ответ до 2 000 символов и выбранную цитату. Результат не меняет самооценку.'), work);
-    actions.append(tool(ctx, 'Отправить на разбор', 'chat', async () => {
+    actions.before(el('p', 'subject', ctx.localModel + ' сравнит ответ с выбранной цитатой локально. Подсказка не меняет самооценку.'), work);
+    actions.append(tool(ctx, 'Разобрать ответ', 'chat', async () => {
       if (!work.value.trim()) return work.focus();
       const quote = selected();
-      sources.disabled = true;
-      result.textContent = 'Проверка…';
+      sources.disabled = work.readOnly = true;
       try {
-        const response = await ctx.api('/api/tutor', { signal, body: { mode: 'feedback', work: work.value,
+        const response = await ctx.localAnalysis('/api/tutor', { mode: 'feedback', work: work.value,
           subject: review.subject.slice(0, 100), topic: review.title.slice(0, 100),
           excerpt: (review.prompt.slice(0, 420) + '\n' + quote.title.slice(0, 70) + '\n' + quote.text).slice(0, 2000),
-        } });
+        }, result, 'Qwen3 сверяет ответ с лекцией…');
         if (!signal.aborted) ctx.renderAnswer(result, response);
-      } catch (error) { result.textContent = error.message; }
-      finally { sources.disabled = false; }
+      } catch (error) { if (!signal.aborted) result.textContent = error.message; }
+      finally { sources.disabled = work.readOnly = false; }
     }, 'primary'));
-  } else controls.append(el('p', 'subject', 'Для самопроверки сравни ответ с цитатой. Онлайн-разбор отключён.'));
+  } else controls.append(el('p', 'subject', 'Для самопроверки сравни ответ с цитатой. Локальный разбор отключён.'));
 }

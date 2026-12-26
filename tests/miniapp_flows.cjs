@@ -60,7 +60,7 @@ async function run() {
           { source: 'hse:smartlms', checked: '2026-12-24T11:00:00+00:00' },
           { source: 'schedule:262', checked: '2026-12-24T11:00:00+00:00' }],
         documents: [{origin:'wiki', total: 17, indexed: 15, pages: 31}], wiki: [{stale: false}],
-        local_model: 'test',
+        local_model: 'intfloat/multilingual-e5-small', ai_enabled: true, ai_model: 'qwen3:4b-instruct',
       } });
       if (p === '/api/hse/documents' && request.method() === 'GET') {
         return route.fulfill({ json: { documents: [wikiSample, ...personal] } });
@@ -103,7 +103,7 @@ async function run() {
         if (body.document_id === uploadId) return route.fulfill({ json: {
           answer: 'Цитата из моей работы', sources: [{document_id: uploadId, page: 1, title: 'C++ · проба.txt',
             filename: 'Лекции/часть 1 + 2.txt', group: '267-2'}],
-          cost_usd: 0, conversation_id: 'doc-turn', retrieval_model: 'test',
+          cost_usd: 0, conversation_id: 'doc-turn', retrieval_model: 'intfloat/multilingual-e5-small',
         }});
         if (body.question === 'Найди материалы') return route.fulfill({ json: {
           answer: 'Фрагмент', sources: [{ material_id: 'local', title: 'Конспект', url: null }],
@@ -131,7 +131,7 @@ async function run() {
         assert.deepEqual(Object.fromEntries(url.searchParams), topic);
         return route.fulfill({ json: { attempts } });
       }
-      if (p === '/api/proposals') return route.fulfill({ json: { items: [], ai_enabled: false, spend: {} } });
+      if (p === '/api/proposals') return route.fulfill({ json: { items: [], ai_enabled: false } });
       if (p === '/api/imports') {
         writes.push(request.postDataJSON());
         if (writes.length === 1) return route.abort('connectionreset');
@@ -158,7 +158,7 @@ async function run() {
     assert.equal(item.deadline, '2026-12-03');
 
     await button('Спросить').click();
-    await page.getByText(/подходящие задания, фрагменты конспектов и записи о прошлых ошибках/).waitFor();
+    await page.getByText(/Qwen3 4B Instruct.+поиска по смыслу.+E5/).waitFor();
     await page.getByLabel('Вопрос', { exact: true }).fill('Найди материалы');
     await button('Получить ответ').click();
     const material = page.locator('summary', { hasText: 'Открыть материал «Конспект»' });
@@ -211,6 +211,8 @@ async function run() {
     await input.fill('Отложенный ответ');
     await button('Получить ответ').click();
     await delayedRequest;
+    await page.getByRole('log').locator('.local-progress').waitFor();
+    assert.ok(await button('Получить ответ').isDisabled());
     await button('Новый разговор').click();
     const finished = page.waitForResponse(response => response.url().endsWith('/api/assistant'));
     releaseAnswer();
@@ -224,6 +226,8 @@ async function run() {
     const openLibrary = async () => {
       await page.locator('summary', { hasText: 'Источники и файлы' }).click();
       await page.getByText(/Файлы Wiki · 15 из 17/).waitFor();
+      await page.getByText(/Qwen3 4B Instruct · настроена на компьютере с ботом/).waitFor();
+      await page.getByText(/E5 small · локальный поиск по смыслу/).waitFor();
       await page.locator('summary', { hasText: 'Файлы и ссылки' }).click();
     };
     await openLibrary();
@@ -236,7 +240,8 @@ async function run() {
     assert.match(await input.inputValue(), /проба.txt/);
     await button('Получить ответ').click();
     await page.getByText('Цитата из моей работы', {exact: true}).waitFor();
-    await page.getByText('Локально · $0 · поиск по смыслу', {exact: true}).waitFor();
+    await page.getByText('По данным источников · поиск по смыслу E5', {exact: true}).waitFor();
+    assert.doesNotMatch(await page.getByRole('log').innerText(), /[$]0|USD|OpenAI/);
     assert.equal(questions.at(-1).course, 'cpp');
     await page.locator('summary', {hasText: 'Прочитать страницу 1'}).click();
     await page.getByText('Полный текст первой страницы.', {exact: true}).waitFor();
@@ -316,7 +321,7 @@ async function run() {
     await button('Сбросить дату').click();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
-    console.log('Passed: deadlines, file upload, Drive preview, document QA, removal, price, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry, late replies, calendar and agenda filters.');
+    console.log('Passed: deadlines, file upload, Drive preview, document QA, removal, local model status, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry, late replies, calendar and agenda filters.');
   } finally {
     await browser.close();
   }

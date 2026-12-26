@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+
+from qwen_fixture import completion, message, model
 from aiohttp.test_utils import TestClient, TestServer
 
 from autoparser.config import Sources
@@ -14,7 +16,7 @@ from autoparser.answer_format import answer_payload
 from autoparser.miniapp import make_miniapp
 from autoparser.model import MOSCOW, Assignment, PersonalTask, SourceError
 from autoparser.store import Database
-from autoparser.student_ai import StudentAI, validate_extraction
+from autoparser.student_ai import validate_extraction
 from autoparser.student_grades import decimal, simulate, validate_policy
 from autoparser.student_notices import delivery_status, enqueue, set_preferences
 from autoparser.student_planning import make_plan
@@ -210,28 +212,25 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
         self.db = Database(self.path)
         self.addCleanup(self.db.close)
         self.requests = []
-        provider = httpx.AsyncClient(transport=httpx.MockTransport(self.openai))
+        provider = httpx.AsyncClient(transport=httpx.MockTransport(self.reply))
         self.addAsyncCleanup(provider.aclose)
-        ai = StudentAI(provider, self.db.connection, 'test')
+        ai = model(provider)
         self.client = TestClient(TestServer(make_miniapp(self.db, Sources(), TOKEN, OWNER, ORIGIN, OWNER, ai)))
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
 
-    def openai(self, request):
+    def reply(self, request):
         payload = json.loads(request.content)
         self.requests.append(payload)
-        if isinstance(payload['input'], list):
-            return httpx.Response(200, json={'status': 'completed', 'usage': {'input_tokens': 8, 'output_tokens': 5},
-                                             'output': [{'type': 'message', 'content': [
-                                                 {'type': 'output_text', 'text': 'Тестовый ответ'}]}]})
-        note = json.loads(payload['input'])['note']
+        if 'response_format' not in payload:
+            return httpx.Response(200, json=completion(message('Тестовый ответ')))
+        note = json.loads(payload['messages'][-1]['content'])['note']
         result = dict(title='Задачи', requirements='Решить 1–12', deadline_phrase='к пятнице', quote=note)
         if 'необязательны' in note:
             result = dict(title=None, requirements='Решить 1–12, задачи 7 и 9 необязательны', deadline_phrase=None, quote=note)
         if 'воскресенье' in note:
             result = dict(title=None, requirements=None, deadline_phrase='на воскресенье', quote=note)
-        return httpx.Response(200, json={'status': 'completed', 'usage': {'input_tokens': 200, 'output_tokens': 60},
-                                         'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(result)}]}]})
+        return httpx.Response(200, json=completion(message(json.dumps(result))))
 
     async def call(self, method, path, body=None, user=OWNER):
         return await self.client.request(method, '/api' + path, json=body,
@@ -288,7 +287,7 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c['field'] for c in self.db.academic.changes(OWNER)], ['title', 'assignment'])
         await self.call('POST', '/imports', {'mode': 'extract', 'text': '7 и 9 необязательны', 'subject': 'Курс',
                                             'target_id': item['id']})
-        sent = json.loads(self.requests[-1]['input'])
+        sent = json.loads(self.requests[-1]['messages'][-1]['content'])
         self.assertEqual(sent, {'note': '7 и 9 необязательны', 'context': {'update': True}})
 
     async def test_extract_duplicate_and_confirm_once(self):
@@ -301,7 +300,8 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
         repeat = await (await self.call('POST', '/imports', body)).json()
         self.assertEqual(first['id'], repeat['id'])
         self.assertEqual(len(self.requests), 1)
-        self.assertFalse(self.requests[0]['store'])
+        self.assertNotIn('store', self.requests[0])
+        self.assertEqual(self.requests[0]['response_format']['type'], 'json_schema')
         self.assertEqual(self.db.academic.items(OWNER), [])
         endpoint = f"/proposals/{first['id']}/decision"
         self.assertEqual((await self.call('POST', endpoint, {'decision': 'accept'}, OTHER)).status, 403)
@@ -335,8 +335,8 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual((await response.json())['answer'], 'Тестовый ответ')
                 payload = self.requests[-1]
-                self.assertEqual(payload['input'][0]['content'], question)
-                self.assertIn('Для таких вопросов учебные записи не нужны', payload['instructions'])
+                self.assertEqual(payload['messages'][1]['content'], question)
+                self.assertIn('Для таких вопросов учебные записи не нужны', payload['messages'][0]['content'])
         self.assertEqual(len(self.requests), len(questions))
 
     async def test_personal_questions_stay_local_even_with_reasoning_enabled(self):
@@ -349,6 +349,14 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['sources'][0]['url'], URL)
         self.assertIsNone(result['model'])
         self.assertFalse(self.requests)
+
+    async def test_general_why_does_not_expose_private_history_tools(self):
+        response = await self.call('POST', '/assistant', {
+            'question': 'Объясни одним предложением, какая структура данных работает по принципу FIFO и почему.'})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn('tools', self.requests[0])
+        self.assertNotIn('plan_window', self.requests[0]['messages'][0]['content'])
 
     def test_markdown_answer_keeps_format_and_escapes_untrusted_markup(self):
         rendered = answer_payload('## Итог\n\n- **Баллы**\n\n| A | B |\n| --- | --- |\n| 0 | 10 |\n'
@@ -369,7 +377,7 @@ class StudentApiTests(unittest.IsolatedAsyncioTestCase):
             'mode': 'extract', 'target_id': item['id'], 'text': 'Решить 1–12 к пятнице',
             'subject': 'C++', 'reference_date': '2026-11-25',
         })).json()
-        self.assertEqual(json.loads(self.requests[0]['input'])['context'], {'update': True})
+        self.assertEqual(json.loads(self.requests[0]['messages'][-1]['content'])['context'], {'update': True})
         self.db.save_assignments('wiki:cpp', [work('2026-11-26')])
         response = await self.call('POST', f"/proposals/{proposal['id']}/decision", {'decision': 'accept'})
         self.assertEqual(response.status, 409)

@@ -18,6 +18,20 @@ CREATE TABLE IF NOT EXISTS learning_reviews (
     minutes INTEGER NOT NULL, version INTEGER NOT NULL,
     PRIMARY KEY (user_id,card_id)
 );
+CREATE TABLE IF NOT EXISTS learning_digest_cache (
+    user_id INTEGER NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,
+    source_version TEXT NOT NULL, profile TEXT NOT NULL, spans TEXT NOT NULL,
+    PRIMARY KEY (user_id,source_kind,source_id)
+);
+CREATE INDEX IF NOT EXISTS learning_digest_source ON learning_digest_cache(source_kind,source_id);
+CREATE TRIGGER IF NOT EXISTS learning_digest_remove_material AFTER DELETE ON academic_materials
+BEGIN
+    DELETE FROM learning_digest_cache WHERE user_id=old.user_id AND source_kind='material' AND source_id=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS learning_digest_remove_document AFTER DELETE ON study_document
+BEGIN
+    DELETE FROM learning_digest_cache WHERE source_kind='document' AND source_id=old.id;
+END;
 CREATE TABLE IF NOT EXISTS learning_topics (
     user_id INTEGER NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, course TEXT NOT NULL,
     mastery TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,

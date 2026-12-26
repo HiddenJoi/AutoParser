@@ -7,7 +7,7 @@ from .academic import item_course
 from .assistant_lookup import calendar_window, deadline_window, without_course
 from .catalog import CATALOG
 from .course_rules import forecast, rules
-from .grade_questions import cloud_grade_fields, grade_answer, grade_sections_for
+from .grade_questions import model_grade_fields, grade_answer, grade_sections_for
 from .model import SourceError, now_moscow
 from .student_ai import ReadTool
 from .student_planning import make_plan
@@ -44,7 +44,7 @@ class StudyTools:
         self.render_locally = None
         self.needs_course = False
         self.found_course = None
-        self.cloud_scope = False
+        self.model_scope = False
 
     def course(self, course):
         if course and (course not in CATALOG or self.courses and course not in self.courses):
@@ -61,7 +61,7 @@ class StudyTools:
     def items(self, course):
         scope = [course] if course else self.courses
         return [i for i in self.db.academic.items(self.uid) if (not scope or item_course(i) in scope)
-                and (not self.cloud_scope or i.get('source') != SMART)]
+                and (not self.model_scope or i.get('source') != SMART)]
 
     def assignments(self, course=None, query=None, minutes=None):
         rows = deadline_window(self.items(self.course(course)), calendar_window(self.question))
@@ -82,7 +82,7 @@ class StudyTools:
         changes = self.db.academic.changes(self.uid, courses=[course] if course else self.courses,
                                            since=since, until=until, limit=150,
                                            include_grades=self.detailed and self.courses == [course])
-        if self.cloud_scope:
+        if self.model_scope:
             changes = [r for r in changes if r.get('source') != SMART]
         if self.focus and query is None:
             focused = [r for r in changes if r['item_id'] == self.focus]
@@ -158,7 +158,7 @@ class StudyTools:
             self.render_locally = (answer, refs)
             return {'status': 'local', 'message': 'Личные оценки приложение покажет локально.'}
         sections = grade_sections_for(self.db, self.sources, self.db.user(self.uid), self.personal_owner, [course])
-        return cloud_grade_fields(sections, (query or '').casefold())
+        return model_grade_fields(sections, (query or '').casefold())
 
     def rulebook(self, course=None, term=None):
         data = rules(self.db, self.choose_course(course), term or self.term, policy_path=self.policy_path)
@@ -187,7 +187,7 @@ class StudyTools:
         return [{'id': key, 'name': CATALOG[key][0]} for key in candidates if not query or key in matches
                 or query.casefold() in CATALOG[key][0].casefold()]
 
-    def available(self, question=''):
+    def available(self, question='', *, teaching=False):
         text = {'type': ['string', 'null']}
         number = {'type': ['integer', 'null']}
         course = {'type': ['string', 'null'], 'enum': [*(self.courses or CATALOG), None]}
@@ -219,4 +219,6 @@ class StudyTools:
             (r'wiki|вики|правил|раздел', ('find_wiki', 'course_rules')),
         )
         relevant = {name for pattern, names in domains if re.search(pattern, question) for name in names}
+        if teaching:
+            return {key: tools[key] for key in ('find_materials', 'study_attempts') if key in relevant}
         return {name: tool for name, tool in tools.items() if not relevant or name in relevant}

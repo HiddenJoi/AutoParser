@@ -216,7 +216,7 @@ export function workspaceDemo({ items, courses, state, day, today, graphSample }
       const exam = find('exam', round.exam_id);
       const excerpts = state.documents.filter(doc => doc.course === exam?.course).flatMap(doc =>
         doc.passages.map((p, i) => ({ ...p, anchor: 'demo-' + i, kind: doc.kind, id: doc.id, title: doc.title })));
-      return { ...response, ai_enabled: false, excerpts };
+      return { ...response, ai_enabled: false, ai_model: null, excerpts };
     }
     fail('Данные примера недоступны.');
   };

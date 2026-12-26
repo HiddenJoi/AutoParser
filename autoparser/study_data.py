@@ -21,14 +21,25 @@ CREATE INDEX IF NOT EXISTS study_document_scope ON study_document(owner, origin,
 CREATE VIRTUAL TABLE IF NOT EXISTS study_passage USING fts5(
     document UNINDEXED, filename UNINDEXED, page UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS study_vector (
+    document TEXT NOT NULL, passage INTEGER NOT NULL, version TEXT NOT NULL, embedding BLOB NOT NULL,
+    PRIMARY KEY(document, passage)
+);
+CREATE TRIGGER IF NOT EXISTS study_vector_cleanup AFTER DELETE ON study_document
+BEGIN
+    DELETE FROM study_vector WHERE document=old.id;
+END;
 '''
 
 
 def recent(checked, hours):
     if not checked:
         return False
-    dt = datetime.fromisoformat(checked)
-    return datetime.now(timezone.utc) - dt < timedelta(hours=hours)
+    try:
+        dt = datetime.fromisoformat(checked)
+        return -timedelta(minutes=2) <= datetime.now(timezone.utc) - dt < timedelta(hours=hours)
+    except (TypeError, ValueError):
+        return False
 
 
 class StudyData:
@@ -46,9 +57,9 @@ class StudyData:
         with self.db:
             self._write(key, data, owner, account)
 
-    def _write(self, key, data, owner, account):
+    def _write(self, key, data, owner, account, checked=None):
         self.db.execute('INSERT OR REPLACE INTO study_snapshot VALUES (?,?,?,?,NULL,?)',
-                        (owner, key, account, stamp(), json.dumps(data, ensure_ascii=False)))
+                        (owner, key, account, checked or stamp(), json.dumps(data, ensure_ascii=False)))
 
     def fail(self, key, error, owner=0):
         with self.db:
@@ -76,7 +87,7 @@ class StudyData:
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             old = self.snapshot(SMART, owner)
-            self._write(SMART, data, owner, account)
+            self._write(SMART, data, owner, account, data.get('checked'))
             self.db.execute('INSERT OR IGNORE INTO users(id) VALUES (?)', (owner,))
             tasks = [e for e in data['events'] if e['due']]
             previous = {r['key']: r['deadline'] for r in self.db.execute(
@@ -94,7 +105,7 @@ class StudyData:
                                                   e['time'] if key in previous else e['title'], e['url'],
                                                   course=item_course({'subject': label}))
             self.db.execute('INSERT OR REPLACE INTO source_status(source,user_id,last_success,access_kind,google_identity)'
-                            " VALUES(?,?,?,'smartlms',0)", (SMART, owner, stamp()))
+                            " VALUES(?,?,?,'smartlms',0)", (SMART, owner, data.get('checked') or stamp()))
 
     def status(self, owner):
         rows = [dict(r) for r in self.db.execute('SELECT source,checked,error FROM study_snapshot '
@@ -109,8 +120,8 @@ class StudyData:
     def doc_id(owner, origin, course, url):
         return item_id(owner, 'document', origin, course, url)
 
-    def register(self, owner, origin, course, title, url, parent=None, audiences='*'):
-        identity = self.doc_id(owner, origin, course, url)
+    def register(self, owner, origin, course, title, url, parent=None, audiences='*', *, digest=None):
+        identity = self.doc_id(owner, origin, course, url or (f'{title}:{digest}' if digest else title))
         with self.db:
             self.db.execute('INSERT INTO study_document(id,owner,origin,course,title,url,parent,audiences) '
                             'VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,'
@@ -160,6 +171,7 @@ class StudyData:
                                       (stamp(), len({(name, page) for name, page, _ in passages}), identity))
             if not updated.rowcount:
                 return
+            self.db.execute('DELETE FROM study_vector WHERE document=?', (identity,))
             self.db.execute('DELETE FROM study_passage WHERE document=?', (identity,))
             self.db.executemany('INSERT INTO study_passage(document,filename,page,text) VALUES(?,?,?,?)',
                                 ((identity, name, page, text) for name, page, text in passages))
@@ -167,6 +179,7 @@ class StudyData:
     def file_error(self, identity, message, *, revoked=False):
         with self.db:
             if revoked:
+                self.db.execute('DELETE FROM study_vector WHERE document=?', (identity,))
                 self.db.execute('DELETE FROM study_passage WHERE document=?', (identity,))
                 self.db.execute('UPDATE study_document SET checked=NULL,pages=0 WHERE id=?', (identity,))
             self.db.execute('UPDATE study_document SET error=? WHERE id=?', (message, identity))

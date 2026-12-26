@@ -190,6 +190,7 @@ class StudentAI:
         self.client = client
         self.connection = connection
         self.key = key
+        self.rejected = False
         self.extraction_model = extraction_model
         self.reasoning_model = reasoning_model
         connection.execute('''CREATE TABLE IF NOT EXISTS academic_ai_usage (
@@ -209,6 +210,8 @@ class StudentAI:
                                             'GROUP BY purpose', (month,)))
 
     async def complete(self, payload, purpose, *, cost=None):
+        if self.rejected:
+            raise SourceError('Проверь ключ OpenAI и перезапусти приложение')
         cost = cost or _current_cost.get() or RequestCost()
         payload = {**payload, 'store': False, 'service_tier': 'default'}
         reserve = reservation(payload)
@@ -242,6 +245,8 @@ class StudentAI:
             result = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 401, 403, 429):
+                if exc.response.status_code == 401:
+                    self.rejected = True
                 with self.connection as db:
                     db.execute('DELETE FROM academic_ai_usage WHERE id=?', (row_id,))
                 cost.units -= reserve

@@ -8,6 +8,7 @@ from aiogram.types import MenuButtonWebApp, WebAppInfo
 
 from .catalog import CATALOG
 from .config import Sources
+from .hse_api import add_hse_routes
 from .model import SourceError, https_url
 from .store import Database
 from .student_routes import add_student_routes
@@ -172,6 +173,7 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
     app.router.add_get('/api/items/{id}', item_detail, allow_head=False)
     app.router.add_post('/api/items/{id}/status', item_status)
     add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
+    add_hse_routes(app, database, owner_id, json_object)
     if static:
         async def assets(request):
             if request.path == '/config.js':

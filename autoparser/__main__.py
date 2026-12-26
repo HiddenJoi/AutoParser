@@ -16,9 +16,11 @@ from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 
 from .bot import COMMANDS, freshness, make_router
-from .catalog import AUDIENCES, applies
+from .catalog import AUDIENCES, GROUPS, applies
+from .assistant_chat import Conversations, StudyAssistant
 from .config import GradeSheet, Sources, configured_path, database_path, load_sources
 from .google import Google, GoogleSettings, oauth_http_port
+from .hse_api import make_study_api
 from .miniapp import MENU_LABEL, make_miniapp, menu_button
 from .model import SourceError
 from .profiles import grade_profiles, grade_signature, manual_profiles
@@ -26,9 +28,9 @@ from .sheets import identity_key, normalize_key
 from .store import Database
 from .student_ai import StudentAI
 from .student_notices import enqueue
+from .study_sync import StudySync, enabled
 from .sync import WIKI_COURSES, Sync, deliver
 from .views import grade_section_hint, grade_setup_hint
-from .wiki_reference import refresh_references
 
 LOG = logging.getLogger(__name__)
 
@@ -66,10 +68,43 @@ async def notification_loop(database: Database, bot: Bot, owner_id: int | None, 
         await asyncio.sleep(5)
 
 
-async def wiki_reference_loop(sync: Sync) -> None:
-    while True:
-        await refresh_references(sync.database, sync.sources, sync.client)
-        await asyncio.sleep(6 * 60 * 60)
+async def study_command(args, sync, owner_id):
+    if not owner_id:
+        raise SourceError('Укажи TELEGRAM_OWNER_ID для личной базы')
+    database = sync.database
+    if args.action == 'study-sync':
+        study = StudySync.configured(sync)
+        await asyncio.gather(*(sync.sync_wiki(k) for k in WIKI_COURSES))
+        await study.once(args.groups or GROUPS, files=not args.no_files and enabled('HSE_INDEX_FILES'))
+        status = database.study.status(owner_id)
+        status['assignments'] = {course: (database.source_status('wiki:' + course)['error'] or 'ok')
+                                 for course in WIKI_COURSES}
+        print(json.dumps(status, ensure_ascii=False, indent=2))
+        return int(any(row['error'] for row in status['sources']) or
+                   any(error != 'ok' for error in status['assignments'].values()))
+    ai = None if args.local else StudentAI.configured(sync.client, database.connection)
+    if args.action == 'ask':
+        reader = StudyAssistant(database, sync.sources, owner_id, owner_id, ai, asyncio.Lock())
+        result = await Conversations(database.connection).turn(owner_id, {'question': args.question}, reader.answer)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(result['answer'])
+            for entry in result['sources']:
+                print('·', entry['title'], entry.get('url') or '')
+            print(f"AI {result['cost_usd']:.6f} USD")
+        return 0
+    api = make_study_api(database, sync.sources, owner_id, os.getenv('STUDY_API_TOKEN', ''), ai)
+    port = read_positive('STUDY_API_PORT', 8082)
+    runner = web.AppRunner(api, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', port).start()
+        LOG.info('Локальный API доступен на http://127.0.0.1:%d', port)
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+    return 0
 
 
 async def serve(database: Database, sync: Sync, sources: Sources, google: Google | None, owner_id: int | None) -> int:
@@ -77,6 +112,7 @@ async def serve(database: Database, sync: Sync, sources: Sources, google: Google
     if not token:
         raise SourceError('Укажи TELEGRAM_BOT_TOKEN в .env')
     open_cohort = sync.open_cohort
+    study = StudySync.configured(sync)
     interval = read_positive('SYNC_INTERVAL_SECONDS', 900)
     miniapp_url = os.getenv('MINIAPP_URL', '').strip()
     sites = []
@@ -115,8 +151,8 @@ async def serve(database: Database, sync: Sync, sources: Sources, google: Google
                 asyncio.create_task(refresh_loop(sync, wake, interval)),
                 asyncio.create_task(notification_loop(database, bot, owner_id, open_cohort)),
             ]
-            if miniapp_url:
-                tasks.append(asyncio.create_task(wiki_reference_loop(sync)))
+            if miniapp_url or study.credentials:
+                tasks.append(asyncio.create_task(study.run()))
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -137,6 +173,8 @@ async def run_service(args, database: Database, sources: Sources, owner_id: int 
         google = Google(settings, client, database) if settings else None
         sync = Sync(database, sources, client, google, owner_id, os.getenv('GOOGLE_SHEETS_API_KEY') or None,
                     open_cohort=os.getenv('TELEGRAM_OPEN_COHORT', '0') == '1')
+        if args.action in ('study-sync', 'ask', 'study-api'):
+            return await study_command(args, sync, owner_id)
         if args.action == 'serve':
             database.reconcile_sources(assignment_ids(sources), {sheet.id: grade_signature(sheet) for sheet in sources.grade_sheets})
             return await serve(database, sync, sources, google, owner_id)
@@ -190,6 +228,16 @@ def main() -> int:
     cli = argparse.ArgumentParser(description='Telegram-бот ПАД 2026/27')
     commands = cli.add_subparsers(dest='action', required=True)
     commands.add_parser('serve', help='запустить бота и синхронизацию')
+    study = commands.add_parser('study-sync', help='обновить SmartLMS, Wiki, файлы и сайт ПАД без Telegram')
+    study.add_argument('groups', nargs='*', metavar='GROUP')
+    study.add_argument('--no-files', action='store_true', help='обновить каталог без загрузки файлов')
+    ask = commands.add_parser('ask', help='спросить по локальной базе')
+    ask.add_argument('question')
+    ask.add_argument('--json', action='store_true')
+    ask.add_argument('--local', action='store_true', help='не обращаться к облачной модели')
+    commands.add_parser('study-model', help='установить локальную модель E5 и проиндексировать файлы')
+    api = commands.add_parser('study-api', help='локальный HTTP API по последним снимкам')
+    api.add_argument('--local', action='store_true', help='не обращаться к облачной модели')
     check = commands.add_parser('check', help='синхронизировать источники и вывести статус')
     check.add_argument('groups', nargs='*', metavar='GROUP')
     commands.add_parser('key', help='сгенерировать ключ шифрования токенов Google')
@@ -202,15 +250,22 @@ def main() -> int:
     if args.action == 'key':
         print(Fernet.generate_key().decode())
         return 0
-    if args.action == 'check' and any(group not in AUDIENCES[1:] for group in args.groups):
+    if args.action in ('check', 'study-sync') and any(group not in AUDIENCES[1:] for group in args.groups):
         cli.error('доступны группы 261–267 и подгруппы 1, 2')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     logging.getLogger('httpx').setLevel(logging.WARNING)
+    logging.getLogger('httpcore').setLevel(logging.WARNING)
     try:
         owner_id = read_positive('TELEGRAM_OWNER_ID')
         sources = load_sources(configured_path(), include_pad=True)
         db = Database(database_path())
         try:
+            if args.action == 'study-model':
+                from .semantic import install, index_missing
+                install()
+                added = asyncio.run(index_missing(db.study, owner_id, required=True))
+                print(f'Модель проверена. Добавлено фрагментов в индекс: {added}')
+                return 0
             if args.action == 'invite':
                 return issue_invite(args, db, sources)
             return asyncio.run(run_service(args, db, sources, owner_id))

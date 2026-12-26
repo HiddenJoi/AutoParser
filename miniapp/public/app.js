@@ -399,12 +399,12 @@ async function showGrading() {
 }
 
 async function api(path, options = {}) {
-  const { body, signal, pdf } = options;
+  const { body, signal, pdf, binary } = options;
   const headers = { Authorization: `tma ${telegram.initData}` };
-  if (body) headers['Content-Type'] = pdf ? 'application/pdf' : 'application/json';
+  if (body) headers['Content-Type'] = binary ? 'application/octet-stream' : pdf ? 'application/pdf' : 'application/json';
   const response = await fetch(`${apiBaseUrl.replace(/\/$/, '')}${path}`, {
     headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
-    method: body ? 'POST' : 'GET', body: body && (pdf ? body : JSON.stringify(body)),
+    method: body ? 'POST' : 'GET', body: body && (pdf || binary ? body : JSON.stringify(body)),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -932,7 +932,8 @@ function showInbox({ items, ai_enabled, spend }) {
       url: materialUrl.value, text: materialText.value, page: pageNumber() } });
     return 'Материал сохранён. Его можно найти через «Спросить».';
   });
-  library.append(material, button('Найти материал', () => openTab('assistant', null, 'Найди материалы по ')));
+  library.append(documentLibrary(target?.course), material,
+    button('Найти материал', () => openTab('assistant', null, 'Найди материалы по ')));
   content.append(library);
   if (ai_enabled) {
     const extract = element('form', 'card student-form');
@@ -1048,10 +1049,111 @@ function materialResult(source) {
   });
 }
 
+function documentLibrary(initialCourse) {
+  return expandableResult('Файлы и ссылки', async () => {
+    const [status, list] = await Promise.all([api('/api/hse/status'), api('/api/hse/documents')]);
+    const upload = element('form', 'card student-form');
+    const label = element('label', 'student-field', 'Предмет для файла');
+    const select = element('select');
+    for (const [key, name] of Object.entries(status.catalog)) {
+      const option = element('option', '', name);
+      option.value = key;
+      select.append(option);
+    }
+    if (initialCourse && status.catalog[initialCourse]) select.value = initialCourse;
+    label.append(select);
+    upload.append(label);
+    const url = input(upload, 'Ссылка на файл или папку Dropbox', 'share', 'url');
+    url.placeholder = 'Dropbox, Google Drive, Яндекс Диск, ВШЭ';
+    const file = input(upload, 'Или файл с устройства до 16 МБ', 'document', 'file');
+    file.accept = '.pdf,.txt,.md,.csv,.tsv,.tex,.docx,.pptx,.xlsx,.zip,.ipynb,.py,.cpp,.h';
+    const name = input(upload, 'Название для ссылки, необязательно', 'label');
+    name.maxLength = 200;
+    upload.append(element('p', 'subject', 'Текст хранится в личной базе. Для поиска по PDF нужен текстовый слой.'));
+    const entries = element('div', 'document-list');
+    const documents = new Map(list.documents.filter(d => d.origin === 'user').map(d => [d.id, d]));
+    function draw() {
+      entries.replaceChildren();
+      for (const doc of documents.values()) {
+        const row = element('div', 'card');
+        row.append(element('strong', '', doc.title), element('p', 'subject',
+          status.catalog[doc.course] + ' · ' + (doc.error || 'Страниц в индексе — ' + doc.pages)));
+        const controls = element('div', 'student-actions');
+        controls.append(button('Спросить по файлу', () => {
+          chat = newChat('Что в файле «' + doc.title + '»?', null, { course: doc.course, title: doc.title });
+          chat.document = doc.id;
+          openTab('assistant');
+        }));
+        const remove = button('Удалить из базы', async () => {
+          if (remove.dataset.confirm !== '1') {
+            remove.dataset.confirm = '1';
+            remove.textContent = 'Подтвердить удаление';
+            return;
+          }
+          remove.disabled = true;
+          try {
+            await api('/api/hse/documents/' + encodeURIComponent(doc.id) + '/forget', { body: {} });
+            documents.delete(doc.id);
+            draw();
+          } catch (error) {
+            remove.disabled = false;
+            row.append(element('p', 'student-message', error.message));
+          }
+        });
+        controls.append(remove);
+        row.append(controls);
+        entries.append(row);
+      }
+    }
+    draw();
+    submit(upload, 'Добавить в поиск', async () => {
+      const entry = file.files[0];
+      if (Boolean(entry) === Boolean(url.value.trim())) throw new Error('Выбери один файл или укажи одну ссылку.');
+      if (entry && entry.size > 16 * 1024 * 1024) throw new Error('Файл больше 16 МБ.');
+      const record = entry
+        ? await api('/api/hse/upload?' + new URLSearchParams({ course: select.value, filename: entry.name }),
+          { body: entry, binary: true })
+        : await api('/api/hse/documents', { body: { course: select.value, url: url.value.trim(), title: name.value.trim() } });
+      documents.set(record.id, record);
+      draw();
+      url.value = file.value = name.value = '';
+      return 'Материал доступен в поиске. Страниц с текстом — ' + record.pages + '.';
+    });
+    return [upload, entries];
+  });
+}
+
+function studyStatus() {
+  return expandableResult('Источники и файлы', async () => {
+    const status = await api('/api/hse/status');
+    const lines = [];
+    const lms = status.sources.find(s => s.source === 'hse:smartlms');
+    const group = (status.group || '').split('-')[0];
+    const timetable = status.sources.find(s => s.source === 'schedule:' + group);
+    for (const [name, row] of [['SmartLMS', lms], ['Расписание ' + group, timetable]]) {
+      lines.push(name + ' · ' + (row?.error || (row?.checked ? displayDate(row.checked) : 'нет данных')));
+    }
+    lines.push('Wiki · проверено курсов — ' + status.wiki.filter(s => !s.stale).length);
+    if (status.local_model) lines.push('Поиск по смыслу · локально на CPU');
+    for (const source of status.documents) {
+      lines.push((source.origin === 'wiki' ? 'Файлы Wiki' : 'Личные файлы') + ' · ' + source.indexed +
+        ' из ' + source.total + ' · страниц ' + source.pages);
+    }
+    return [element('p', 'subject student-text', lines.join('\n')), documentLibrary()];
+  });
+}
+
 function assistantAnswer(result) {
   const response = element('div', 'card student-answer');
   renderAnswer(response, result);
   for (const source of result.sources || []) {
+    if (source.document_id && source.page) {
+      response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + source.title.split(' · ')[1], async () => {
+        const data = await api('/api/hse/documents/' + encodeURIComponent(source.document_id) + '?page=' + source.page);
+        const names = new Set(data.passages.map(row => row.filename));
+        return data.passages.map(row => element('p', 'student-text', (names.size > 1 ? row.filename + '\n' : '') + row.text));
+      }));
+    }
     if (source.material_id) {
       response.append(materialResult(source));
     } else {
@@ -1062,6 +1164,12 @@ function assistantAnswer(result) {
         response.append(link);
       }
     }
+  }
+  if (Number.isFinite(result.cost_usd)) {
+    const price = result.cost_usd === 0 ? (result.model_calls ? 'Запрос к AI · $0' : 'Локально · $0') :
+      (result.cost_reserved ? 'Резерв' : 'Расход AI') + ' · $' + result.cost_usd.toFixed(6);
+    const detail = result.retrieval_model ? ' · поиск по смыслу' : '';
+    response.append(element('p', 'subject response-cost', price + detail));
   }
   return response;
 }
@@ -1118,7 +1226,7 @@ function showAssistant() {
       return;
     }
     const turn = { body: { question: text.trim(), request_id: crypto.randomUUID(),
-      conversation_id: chat.id || undefined, reasoning: chat.detailed,
+      conversation_id: chat.id || undefined, reasoning: chat.detailed, document_id: chat.document,
       ...(!chat.id && { item_id: item?.id, course: course?.course || item?.course }) } };
     turns.push(turn);
     chat.draft = '';
@@ -1151,9 +1259,20 @@ function showAssistant() {
     }
   }
   if (expired) return;
+  if (!turns.length && !item && !course) {
+    const examples = element('div', 'student-actions question-examples');
+    for (const [label, prompt] of [
+      ['Расписание', 'Какая у меня следующая пара?'],
+      ['SmartLMS', 'Какие ближайшие дедлайны в SmartLMS?'],
+      ['Учебный офис', 'В какие часы принимает учебный офис?'],
+      ['Файлы курса', 'Найди материалы по линалу'],
+    ]) examples.append(button(label, () => ask(prompt)));
+    content.append(examples);
+  }
   const form = element('form', 'card student-form');
-  if (!chat.id && (item || course)) {
-    form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` : course.title));
+  if ((!chat.id || chat.document) && (item || course)) {
+    form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` :
+      (chat.document ? 'Поиск в файле · ' : '') + course.title));
   }
   const question = input(form, 'Вопрос', 'question', 'textarea', chat.draft);
   question.required = true;
@@ -1172,6 +1291,7 @@ function showAssistant() {
     if (!send.disabled && form.isConnected) ask(question.value);
   });
   content.append(form);
+  content.append(studyStatus());
 }
 
 function showTutor({ topics, ai_enabled }) {

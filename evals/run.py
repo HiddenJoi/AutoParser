@@ -222,7 +222,8 @@ async def run(args):
                     db = Database(':memory:')
                     try:
                         sources, card = seed(db, t.state, policy)
-                        ai = StudentAI(provider, db.connection, key, args.model, args.detail_model)
+                        ai = (None if args.provider == 'offline' else
+                              StudentAI(provider, db.connection, key, args.model, args.detail_model))
                         app = make_miniapp(db, sources, TOKEN, OWNER, ORIGIN, OWNER, ai)
                         async with TestClient(TestServer(app)) as client:
                             row = await play(t, client, meter, grade, card, detailed, args.suite == 'holdout')
@@ -251,7 +252,7 @@ async def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-root', required=True, type=Path)
-    parser.add_argument('--provider', choices=('stub', 'real'), default='stub')
+    parser.add_argument('--provider', choices=('stub', 'offline', 'real'), default='stub')
     parser.add_argument('--model', default='gpt-6-luna')
     parser.add_argument('--detail-model', default='gpt-6.2-sol')
     parser.add_argument('--max-usd', type=Decimal, default=Decimal('2'))

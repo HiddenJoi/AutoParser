@@ -2,13 +2,16 @@
 import asyncio
 import logging
 import os
+from contextlib import AsyncExitStack
 
 import httpx
 
+from .catalog import GROUPS
 from .file_sources import refresh_files
 from .model import SourceError, now_moscow
 from .pad import refresh_programme, refresh_timetable
-from .smartlms import Credentials, LoginError, SmartLMS
+from .semantic import index_missing
+from .smartlms import Credentials, LoginError, open_reader
 from .study_data import SMART
 from .wiki_reference import refresh_references
 
@@ -23,11 +26,12 @@ def enabled(name, default='1'):
 
 
 class StudySync:
-    def __init__(self, database, sources, owner, client, *, credentials=None, lms_factory=SmartLMS):
+    def __init__(self, database, sources, owner, client, *, credentials=None, lms_factory=open_reader):
         self.database, self.sources, self.owner, self.client = database, sources, owner, client
         self.library = database.study
         self.credentials, self.lms_factory = credentials, lms_factory
         self.lms = None
+        self.sessions = AsyncExitStack()
         self.locked = False
         self.library.bind(owner, credentials.account if owner and credentials else None)
 
@@ -36,14 +40,9 @@ class StudySync:
         login = Credentials.configured() if enabled('HSE_ENABLED') and sync.owner_id else None
         return cls(sync.database, sync.sources, sync.owner_id, sync.client, credentials=login)
 
-    def group(self):
-        user = self.database.user(self.owner) if self.owner else None
-        return user['audience'] if user else None
-
     async def close(self):
-        if self.lms:
-            await self.lms.__aexit__(None, None, None)
-            self.lms = None
+        await self.sessions.aclose()
+        self.lms = None
 
     async def refresh_lms(self):
         if not self.owner or not self.credentials or self.locked:
@@ -51,14 +50,17 @@ class StudySync:
         old = self.library.snapshot(SMART, self.owner)
         try:
             if self.lms is None:
-                self.lms = await self.lms_factory(self.credentials).__aenter__()
-                await self.lms.login()
+                self.lms = await self.sessions.enter_async_context(self.lms_factory(self.credentials))
             snapshot = await self.lms.snapshot(now_moscow(), (old or {}).get('body'))
+            if old and old.get('body') and old['body'].get('account_ref') != snapshot.get('account_ref'):
+                self.library.bind(None, None)
             self.library.save_lms(self.owner, self.credentials.account, snapshot)
             return
         except LoginError as exc:
             self.locked = True
             self.library.bind(None, None)
+            message = str(exc)
+        except SourceError as exc:
             message = str(exc)
         except (ValueError, TypeError, LookupError, httpx.HTTPError, httpx.InvalidURL, OSError):
             message = 'Не удалось получить данные SmartLMS'
@@ -71,12 +73,12 @@ class StudySync:
                              refresh_programme(self.library, self.client))
         if files:
             async with httpx.AsyncClient(timeout=30) as client:
-                return await refresh_files(self.library, client, group=self.group())
+                results = await refresh_files(self.library, client)
+            await index_missing(self.library, self.owner)
+            return results
 
     async def refresh_schedule(self, groups=()):
-        group = self.group()
-        await refresh_timetable(self.library, self.client, groups or ([group] if group else []),
-                                now_moscow().date())
+        await refresh_timetable(self.library, self.client, groups or GROUPS, now_moscow().date())
 
     async def once(self, groups=(), files=True):
         try:

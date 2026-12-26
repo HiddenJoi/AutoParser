@@ -28,7 +28,8 @@ def _validated(value):
         raise SourceError('Проверь ссылку на файл')
     try:
         url = httpx.URL(value)
-        if url.scheme == 'https' and url.host and url.port in (None, 443) and not url.userinfo:
+        if (url.scheme == 'https' and url.host and url.port in (None, 443)
+                and not url.userinfo and '@' not in urlsplit(value).netloc):
             return url
     except (ValueError, httpx.InvalidURL):
         pass

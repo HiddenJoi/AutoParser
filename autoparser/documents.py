@@ -104,6 +104,18 @@ def _pages(data, name, *, depth=0):
         yield name, 1, text
 
 
+def clean_text(text):
+    # PDF glyphs for layout and code listings often map to non-printing controls.
+    text = text.translate(str.maketrans({'ﬁ': 'fi', 'ﬀ': 'ff', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl'}))
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text.replace('\r', '\n'))
+
+
+def readable(text):
+    """Keep the original available, but avoid citing mixed-alphabet OCR noise or isolated glyphs."""
+    words = re.findall(r'[a-z]{3,}|[а-яё]{3,}', text.casefold())
+    return len(words) >= 2 and (len(text) < 80 or sum(map(len, words)) >= .20 * len(text))
+
+
 def extract_document(data, name):
     if not data or len(data) > MAX_BYTES:
         raise SourceError('Выбери непустой файл до 16 МБ')
@@ -114,7 +126,7 @@ def extract_document(data, name):
             size += len(body)
             if size > MAX_TEXT or count > MAX_PAGES or number > MAX_PAGES:
                 raise SourceError('Документ слишком большой для локального поиска')
-            text = '\n'.join(normalize(line) for line in body.replace('\x00', '').splitlines() if line.strip())
+            text = '\n'.join(normalize(line) for line in clean_text(body).splitlines() if line.strip())
             while text:
                 end = len(text)
                 if end > 1250:

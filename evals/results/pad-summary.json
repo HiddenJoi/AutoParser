@@ -1,0 +1,55 @@
+{
+  "checked_at": "2026-12-26T01:48:10+00:00",
+  "provider": "local",
+  "total": {
+    "total": 95,
+    "answered": 84,
+    "full_supported": 83,
+    "supported": 84,
+    "unsupported": 0,
+    "abstained": 11,
+    "neural_search": 6,
+    "partial": 1,
+    "passed": 95,
+    "coverage_pct": 87.37,
+    "including_partial_pct": 88.42,
+    "unsupported_pct": 0.0,
+    "max_usd": 0.0,
+    "total_usd": 0.0
+  },
+  "checks_by_group_passed": true,
+  "group_probes": 2373,
+  "sources": {
+    "public_documents": [
+      {
+        "origin": "wiki",
+        "total": 88,
+        "indexed": 88,
+        "failed": 0,
+        "pages": 1098
+      },
+      {
+        "origin": "wiki-drive",
+        "total": 54,
+        "indexed": 54,
+        "failed": 0,
+        "pages": 259
+      }
+    ],
+    "public_vectors": 2502,
+    "programme_pages": 22,
+    "wiki_pages": 7,
+    "timetable_windows": [
+      [
+        "2026-12-19",
+        "2027-01-23"
+      ]
+    ],
+    "lms_available": true
+  },
+  "question_reports": [
+    "pad-local.json",
+    "pad-extended-local.json"
+  ],
+  "meets_automated_checks": true
+}

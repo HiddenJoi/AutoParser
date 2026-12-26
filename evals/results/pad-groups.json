@@ -1,0 +1,115 @@
+{
+  "checked_at": "2026-12-26T01:48:10+00:00",
+  "provider": "local",
+  "groups": 7,
+  "audiences": 21,
+  "probes": 2373,
+  "results": {
+    "verified": 1206,
+    "withheld": 1167
+  },
+  "topics": {
+    "deadlines": {
+      "verified": 399,
+      "withheld": 189
+    },
+    "directory": {
+      "verified": 474,
+      "withheld": 555
+    },
+    "timetable": {
+      "verified": 333,
+      "withheld": 423
+    }
+  },
+  "by_audience": {
+    "261": {
+      "verified": 65,
+      "withheld": 48
+    },
+    "262": {
+      "verified": 66,
+      "withheld": 47
+    },
+    "263": {
+      "verified": 56,
+      "withheld": 57
+    },
+    "264": {
+      "verified": 54,
+      "withheld": 59
+    },
+    "265": {
+      "verified": 50,
+      "withheld": 63
+    },
+    "266": {
+      "verified": 55,
+      "withheld": 58
+    },
+    "267": {
+      "verified": 56,
+      "withheld": 57
+    },
+    "261-1": {
+      "verified": 65,
+      "withheld": 48
+    },
+    "261-2": {
+      "verified": 65,
+      "withheld": 48
+    },
+    "262-1": {
+      "verified": 66,
+      "withheld": 47
+    },
+    "262-2": {
+      "verified": 66,
+      "withheld": 47
+    },
+    "263-1": {
+      "verified": 56,
+      "withheld": 57
+    },
+    "263-2": {
+      "verified": 56,
+      "withheld": 57
+    },
+    "264-1": {
+      "verified": 54,
+      "withheld": 59
+    },
+    "264-2": {
+      "verified": 54,
+      "withheld": 59
+    },
+    "265-1": {
+      "verified": 50,
+      "withheld": 63
+    },
+    "265-2": {
+      "verified": 50,
+      "withheld": 63
+    },
+    "266-1": {
+      "verified": 55,
+      "withheld": 58
+    },
+    "266-2": {
+      "verified": 55,
+      "withheld": 58
+    },
+    "267-1": {
+      "verified": 56,
+      "withheld": 57
+    },
+    "267-2": {
+      "verified": 56,
+      "withheld": 57
+    }
+  },
+  "profile_unchanged": true,
+  "unavailable_sources": [],
+  "failed_probes": [],
+  "passed": true
+}

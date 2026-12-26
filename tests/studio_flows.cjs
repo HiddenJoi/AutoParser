@@ -7,8 +7,105 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { chromium } = require('playwright');
 
+// This fixture deliberately runs without inference. Exercise real isolated file
+// extraction and the persisted transcript, including the offline source view.
+async function savedChat(page, btn, current) {
+  const field = page.getByLabel('Вопрос', { exact: true });
+  const log = page.getByRole('log', { name: 'Разговор' });
+  await btn('Спросить').click();
+  await page.locator('input[name=attachments]').setInputFiles([
+    { name: 'План.md', mimeType: 'text/markdown', buffer: Buffer.from('Код проекта Синица-845.') },
+    { name: 'Задачи.txt', mimeType: 'text/plain', buffer: Buffer.from('Задача на среду — отчёт.') },
+  ]);
+  await btn('Убрать Задачи.txt').waitFor({ timeout: 45000 });
+  await field.fill('Что в файлах?');
+  await btn('Получить ответ').click();
+  await log.locator('.student-answer').filter({ hasText: 'Синица-845' }).waitFor();
+  await log.locator('summary').filter({hasText: 'План.md'}).first().click();
+  await log.locator('details[open]').filter({hasText: 'Синица-845'}).waitFor();
+  await btn('Переименовать').click();
+  await page.getByLabel('Название чата', {exact: true}).fill('Проверка проекта');
+  await btn('Сохранить').click();
+  await page.locator('.chat-title h2').filter({ hasText: 'Проверка проекта' }).waitFor();
+  await btn('По учёбе').click();
+  assert.equal(await log.locator('.chat-question').count(), 0);
+  await btn('Чат с ИИ').click();
+  await btn('Новый разговор').click();
+  assert.equal(await page.locator('.chat-attachment').count(), 0);
+  await page.reload();
+  await current('today');
+  await btn('Спросить').click();
+  await btn('Мои чаты').click();
+  await btn('Проверка проекта').click();
+  await btn('Убрать План.md').waitFor();
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+  assert.equal(await log.locator('.chat-question').count(), 1);
+  assert.equal(await page.locator('.chat-attachment').count(), 2);
+  const send = await btn('Получить ответ').boundingBox();
+  const footer = await page.locator('.navigation').boundingBox();
+  assert.ok(send.y + send.height <= footer.y, 'Chat controls must clear the bottom navigation');
+  if (process.env.CHAT_SCREENSHOT) await page.screenshot({path: process.env.CHAT_SCREENSHOT, fullPage: true});
+  await btn('Убрать План.md').click();
+  await btn('Подтвердить удаление').click();
+  await btn('Убрать План.md').waitFor({state: 'detached'});
+  await field.fill('А что на среду?');
+  await btn('Получить ответ').click();
+  const next = log.locator('.student-answer').nth(1);
+  await next.filter({ hasText: 'отчёт' }).waitFor();
+  assert.doesNotMatch(await next.textContent(), /Синица-845/);
+  await btn('Удалить чат').click();
+  await btn('Подтвердить удаление').click();
+  await page.locator('.chat-title').waitFor({state: 'detached'});
+  await btn('Мои чаты').click();
+  await page.getByText('Пока нет чатов.', { exact: false }).waitFor();
+  await page.getByRole('dialog').getByRole('button', {name: 'Закрыть'}).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('[data-tab="today"]').click();
+  await current('today');
+  console.log('Passed chat creation, multiple attachments, citations, rename, mode switch, reload and deletion.');
+}
+
+// Opt in with --live-chat and the same STUDENT_AI_* paths as the bot.
+async function liveChat(page, btn, current) {
+  const replies = page.getByRole('log').locator('.student-answer');
+  const ask = async (text, index) => {
+    await page.getByLabel('Вопрос', { exact: true }).fill(text);
+    await btn('Получить ответ').click();
+    const reply = replies.nth(index);
+    await reply.locator('.model-answer').or(page.locator('.chat-log .student-message:not(:has(.local-progress))'))
+      .first().waitFor({ timeout: 620000 });
+    assert.match(await reply.innerText(), /Qwen3 4B Instruct/);
+    return reply.locator('.answer-markdown').innerText();
+  };
+  await btn('Спросить').click();
+  await ask('Мой проект называется «Кедр». Запомни его название. Ответь только «Хорошо».', 0);
+  await page.reload();
+  await current('today');
+  await btn('Спросить').click();
+  await btn('Мои чаты').click();
+  await page.locator('.chat-history button').filter({ hasText: 'Кедр' }).click();
+  await replies.first().waitFor();
+  await page.locator('input[name=attachments]').setInputFiles({
+    name: 'План.txt', mimeType: 'text/plain', buffer: Buffer.from('Номер аудитории для защиты проекта — 538.'),
+  });
+  await btn('Убрать План.txt').waitFor({ timeout: 45000 });
+  const result = await ask('Как называется мой проект и в какой аудитории по файлу пройдёт защита? ' +
+    'Назови только название и номер.', 1);
+  assert.match(result, /кедр/i);
+  assert.match(result, /538/);
+  assert.equal(await replies.count(), 2);
+  await replies.last().locator('summary').filter({ hasText: 'План.txt' }).click();
+  await replies.last().locator('details[open]').filter({ hasText: '538' }).waitFor();
+  if (process.env.CHAT_SCREENSHOT) await page.screenshot({path: process.env.CHAT_SCREENSHOT, fullPage: true});
+  console.log('Passed live Qwen chat in browser after reload. Answer:', result);
+}
+
 async function run() {
-  const proc = spawn(process.env.PYTHON || 'python', ['-B', '-u', 'tests/studio_server.py'], {
+  const live = process.argv.includes('--live-chat');
+  const args = ['-B', '-u', 'tests/studio_server.py'];
+  if (live) args.push('--live-chat');
+  const proc = spawn(process.env.PYTHON || 'python', args, {
     cwd: path.join(__dirname, '..'), windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
   });
   const reader = createInterface({ input: proc.stdout });
@@ -57,6 +154,12 @@ async function run() {
     };
     await page.goto(origin);
     await current('today');
+    if (live) {
+      await liveChat(page, btn, current);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    await savedChat(page, btn, current);
     await page.locator('.agenda-card').filter({ hasText: 'Предел последовательности' })
       .getByRole('button', { name: 'Начать работу' }).click();
     await current('focus');

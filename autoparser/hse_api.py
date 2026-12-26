@@ -9,9 +9,9 @@ from aiohttp import web
 
 from .assistant_chat import Conversations, StudyAssistant
 from .catalog import AUDIENCES, CATALOG
-from .documents import MAX_BYTES
 from .drive_folders import folder_files
-from .file_sources import download_target, extract_isolated, file_name, index_link
+from .file_sources import download_target, file_name, index_link
+from .file_upload import read_upload
 from .library_answers import file_terms
 from .model import SourceError
 from . import semantic
@@ -130,21 +130,9 @@ def add_hse_routes(app, database, owner_id, json_object, *, ai=None):
         return web.json_response({'files': entries, 'partial': bool(skipped)})
 
     async def upload(request):
-        if request.content_type != 'application/octet-stream':
-            raise web.HTTPUnsupportedMediaType()
-        if request.content_length is not None and request.content_length > MAX_BYTES:
-            raise web.HTTPRequestEntityTooLarge(max_size=MAX_BYTES, actual_size=request.content_length)
-        title = request.query.get('filename', '').strip()
         course = _course(request.query.get('course'), required=True)
-        if not 1 <= len(title) <= 200 or re.search(r'[\x00-\x1f/\\]', title):
-            raise SourceError('Укажи имя файла с расширением')
         async with file_lock:
-            data = bytearray()
-            async for chunk in request.content.iter_chunked(65536):
-                if len(data) + len(chunk) > MAX_BYTES:
-                    raise web.HTTPRequestEntityTooLarge(max_size=MAX_BYTES, actual_size=len(data) + len(chunk))
-                data.extend(chunk)
-            pages = await extract_isolated(data, title)
+            title, data, pages = await read_upload(request)
             identity = library.register(owner_id, 'user', course, title, '', digest=sha256(data).hexdigest())
             library.index(identity, pages)
             if semantic.configured():

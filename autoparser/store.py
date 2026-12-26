@@ -10,6 +10,7 @@ from pathlib import Path
 from . import performance_history
 from .academic import AcademicState, SCHEMA as ACADEMIC_SCHEMA, item_course, item_id, shared_item_id, version
 from .catalog import AUDIENCES, CATALOG
+from .chat_store import SCHEMA as CHAT_SCHEMA
 from .learning import SCHEMA as LEARNING_SCHEMA
 from .model import Assignment, Grade, PersonalTask, SourceError, deadline_label, now_moscow, stamp, upcoming
 from .schedule_routes import SCHEMA as SCHEDULE_SCHEMA
@@ -109,7 +110,8 @@ class Database:
         self.study = StudyData(self)
         with self.connection as db:
             db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA + ACADEMIC_SCHEMA + NOTICES_SCHEMA + STUDY_SCHEMA
-                             + performance_history.SCHEMA + SCHEDULE_SCHEMA + LEARNING_SCHEMA + WORKSPACE_SCHEMA)
+                             + performance_history.SCHEMA + SCHEDULE_SCHEMA + LEARNING_SCHEMA + WORKSPACE_SCHEMA
+                             + CHAT_SCHEMA)
             columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
             for name, spec in {
                 'google_sub': 'TEXT', 'google_email': 'TEXT', 'google_scopes': 'TEXT',

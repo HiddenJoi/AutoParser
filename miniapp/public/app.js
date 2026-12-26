@@ -15,6 +15,8 @@ const themePicker = document.querySelector('#theme');
 const tabs = document.querySelectorAll('[data-tab]');
 const localModel = 'Qwen3 4B Instruct';
 const preview = document.documentElement.hasAttribute('data-preview');
+const chatFormats = preview ? '.txt,.md,.tex' : '.pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.tsv,.tex,.ipynb,.py,.cpp,.h';
+const fileLimitMB = preview ? 1 : 16;
 const moscowTime = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow',
 });
@@ -33,7 +35,11 @@ let section = null;
 let subjectFilter = '';
 let request;
 let selectedItem = null;
-let chat = newChat();
+// Switching to a course or a task must never send a saved chat's draft or attachments.
+const conversations = { chat: newChat(), study: newChat() };
+const chatDrafts = new Map();
+const pendingChats = new Map();
+let chatMode = 'chat';
 let routeParams = {};
 const screens = {
   schedule: mountSchedule, simulator: mountSimulator, analytics: mountAnalytics,
@@ -43,7 +49,7 @@ const screens = {
 const studio = createStudio({ element, icon, button, api, navigate, authenticated: !!telegram?.initData });
 
 function newChat(draft = '', item = null, course = null) {
-  return { draft, item, course, id: null, turns: [], detailed: false };
+  return { draft, item, course, id: null, turns: [], files: [], detailed: false };
 }
 
 function element(tag, className = '', text = '') {
@@ -517,9 +523,9 @@ function openTab(next, item = null, question = '', course = null) {
 function navigate(next, params) {
   const { item = null, question = '', course = null } = params;
   if (next === 'assistant' && (item || course || question)) {
-    if (item || course) chat = newChat(question, item, course);
-    else chat.draft = question;
-    if (params.documentId) chat.document = params.documentId;
+    chatMode = 'study';
+    conversations.study = newChat(question, item, course);
+    if (params.documentId) conversations.study.document = params.documentId;
   }
   tab = next;
   routeParams = params;
@@ -1259,9 +1265,8 @@ function documentLibrary(initialCourse, onChange) {
           status.catalog[doc.course] + ' · ' + (doc.error || 'Страниц в индексе — ' + doc.pages)));
         const controls = element('div', 'student-actions');
         controls.append(button('Спросить по файлу', () => {
-          chat = newChat('Что в файле «' + doc.title + '»?', null, { course: doc.course, title: doc.title });
-          chat.document = doc.id;
-          openTab('assistant');
+          studio.go('assistant', { documentId: doc.id, question: 'Что в файле «' + doc.title + '»?',
+            course: { course: doc.course, title: doc.title } });
         }));
         const remove = button('Удалить из базы', async () => {
           if (remove.dataset.confirm !== '1') {
@@ -1356,6 +1361,11 @@ function assistantAnswer(result) {
   const response = element('div', 'card student-answer');
   renderAnswer(response, result);
   for (const source of result.sources || []) {
+    if (source.excerpt && source.filename) {
+      response.append(expandableResult(source.title || source.filename, async () => [
+        renderPassage(element('p', 'student-text'), { filename: source.filename, text: source.excerpt }),
+      ]));
+    }
     if (source.document_id && source.page) {
       const title = source.title?.split(' · ')[1] || source.filename || source.title || 'Документ';
       response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + title, async () => {
@@ -1387,73 +1397,332 @@ function assistantAnswer(result) {
   return response;
 }
 
+function chatPath(id) {
+  return '/api/chats/' + encodeURIComponent(id);
+}
+
+function rememberChatDraft() {
+  const { id, draft, detailed } = conversations.chat;
+  if (!id) return;
+  if (draft) chatDrafts.set(id, { draft, detailed });
+  else chatDrafts.delete(id);
+}
+
+function chatDialog(label) {
+  const dialog = element('dialog', 'studio-popup chat-dialog');
+  dialog.setAttribute('aria-label', label);
+  const header = element('div', 'studio-dialog-head');
+  const close = button('', () => dialog.close(), 'studio-icon');
+  close.setAttribute('aria-label', 'Закрыть');
+  close.append(icon('close'));
+  header.append(element('h2', '', label), close);
+  dialog.append(header);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  content.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+async function openChatHistory() {
+  const dialog = chatDialog('Мои чаты');
+  const list = element('div', 'chat-history');
+  const status = element('p', 'student-message', 'Загружаю чаты…');
+  status.setAttribute('role', 'status');
+  dialog.append(status, list);
+  const signal = request.signal;
+  async function open(id) {
+    if (list.getAttribute('aria-busy') === 'true') return;
+    list.setAttribute('aria-busy', 'true');
+    status.textContent = 'Открываю переписку…';
+    try {
+      const active = conversations.chat;
+      const pending = pendingChats.get(id) || (active.id === id && active.uploading && active);
+      const saved = pending || await api(chatPath(id), { signal });
+      if (!dialog.open || signal.aborted) return;
+      rememberChatDraft();
+      conversations.chat = pending || { ...newChat(), ...saved, ...chatDrafts.get(id) };
+      chatDrafts.delete(id);
+      chatMode = 'chat';
+      dialog.close();
+      render(true);
+    } catch (error) {
+      status.textContent = localFailure(error);
+      list.removeAttribute('aria-busy');
+    }
+  }
+  try {
+    const { chats } = await api('/api/chats', { signal });
+    if (!dialog.open || signal.aborted) return;
+    status.textContent = chats.length ? '' : 'Пока нет чатов. Отправь сообщение или прикрепи файл.';
+    for (const entry of chats) {
+      const control = button('', () => open(entry.id));
+      control.setAttribute('aria-label', entry.title);
+      if (entry.id === conversations.chat.id) control.setAttribute('aria-current', 'true');
+      const info = displayDate(entry.updated_at) + ' · Вопросов ' + entry.turn_count +
+        (entry.file_count ? ' · Файлов ' + entry.file_count : '');
+      control.append(element('strong', '', entry.title), element('span', 'subject', info));
+      list.append(control);
+    }
+  } catch (error) { status.textContent = localFailure(error); }
+}
+
+function manageChat(chat, action, file) {
+  const rename = action === 'rename';
+  const dialog = chatDialog(rename ? 'Переименовать чат' : file ? 'Убрать файл?' : 'Удалить чат?');
+  const form = element('form', 'student-form');
+  dialog.append(form);
+  let title;
+  if (rename) {
+    title = input(form, 'Название чата', 'title', 'text', chat.title);
+    title.required = true;
+    title.maxLength = 80;
+    title.focus();
+    title.select();
+  } else {
+    form.append(element('p', '', file
+      ? 'Файл «' + file.filename + '» и сообщения с ним больше не попадут в контекст модели. ' +
+        'Старые ответы и цитаты останутся в чате.'
+      : 'Переписка «' + chat.title + '» и все её файлы будут удалены без возможности восстановления.'));
+  }
+  form.append(button('Отмена', () => dialog.close()));
+  submit(form, rename ? 'Сохранить' : 'Подтвердить удаление', async () => {
+    const path = chatPath(chat.id) + (file ? '/files/' + encodeURIComponent(file.id) : '') + '/' + action;
+    dialog.oncancel = event => event.preventDefault();
+    const dismiss = dialog.querySelectorAll('button[type="button"]');
+    for (const button of dismiss) button.disabled = true;
+    try {
+      const result = await api(path, { body: rename ? { title: title.value.trim() } : {} });
+      if (rename) chat.title = result.title;
+      else if (file) {
+        chat.files = chat.files.filter(item => item.id !== file.id);
+        chat.fileError = '';
+      } else if (conversations.chat === chat) conversations.chat = newChat();
+      dialog.close();
+      if (dialog.isConnected) render(!file);
+    } finally {
+      dialog.oncancel = null;
+      for (const button of dismiss) button.disabled = false;
+    }
+  });
+}
+
+async function uploadChatFiles(chat, files) {
+  if (!files.length || chat.uploading || chat.turns.at(-1)?.pending) return;
+  const errors = [];
+  chat.fileError = '';
+  for (const file of files) {
+    if (chat.files.length >= 5) {
+      errors.push('В чате может быть до пяти файлов. Убери лишние и попробуй снова.');
+      break;
+    }
+    if (!file.size || file.size > fileLimitMB * 1024 * 1024) {
+      errors.push(file.name + ' · Нужен непустой файл до ' + fileLimitMB + ' МБ.');
+      continue;
+    }
+    if (!chatFormats.split(',').some(suffix => file.name.toLowerCase().endsWith(suffix))) {
+      errors.push(file.name + ' · Неподдерживаемый тип файла. Доступны ' + chatFormats.replaceAll(',', ', ') + '.');
+      continue;
+    }
+    chat.uploading = file.name;
+    redrawChat(chat);
+    try {
+      if (!chat.id) {
+        const saved = await api('/api/chats', { body: {} });
+        chat.id = saved.id;
+        chat.title = saved.title;
+      }
+      const path = chatPath(chat.id) + '/files?' + new URLSearchParams({ filename: file.name });
+      const record = await api(path, { body: file, binary: true });
+      if (!chat.files.some(item => item.id === record.id)) chat.files.push(record);
+    } catch (error) {
+      errors.push(file.name + ' · ' + localFailure(error));
+      if (!chat.id) break;
+    }
+  }
+  chat.uploading = null;
+  chat.fileError = errors.join('\n');
+  redrawChat(chat);
+}
+
+function chatFiles(form, actions, chat, busy) {
+  const files = element('div', 'chat-files');
+  const picker = element('input');
+  picker.type = 'file';
+  picker.name = 'attachments';
+  picker.hidden = true;
+  picker.multiple = true;
+  picker.accept = chatFormats;
+  picker.disabled = busy || chat.files.length >= 5;
+  picker.addEventListener('change', () => uploadChatFiles(chat, Array.from(picker.files)));
+  const attach = button('Файлы', () => picker.click(), 'chat-attach');
+  attach.setAttribute('aria-label', 'Прикрепить файлы');
+  attach.prepend(icon('plus'));
+  attach.disabled = picker.disabled;
+  const help = preview ? 'До 5 файлов TXT, MD или TeX по 1 МБ' :
+    'До 5 файлов по 16 МБ · PDF с текстом, Office, текст и код';
+  attach.title = help;
+  actions.append(picker, attach);
+  for (const file of chat.files) {
+    const row = element('div', 'chat-attachment');
+    const remove = button('', () => manageChat(chat, 'delete', file));
+    remove.append(icon('close'));
+    remove.disabled = busy;
+    remove.setAttribute('aria-label', 'Убрать ' + file.filename);
+    row.title = file.filename;
+    row.append(icon('docs'), element('span', '', file.filename), remove);
+    files.append(row);
+  }
+  const status = element('p', 'student-message', chat.uploading ? 'Читаю ' + chat.uploading + '…' : chat.fileError);
+  status.setAttribute('role', 'status');
+  if (chat.files.length) form.append(files);
+  if (!chat.turns.length) form.append(element('span', 'subject', help));
+  form.append(status);
+}
+
+function redrawChat(conversation) {
+  if (conversations[chatMode] !== conversation || tab !== 'assistant') return;
+  const active = document.activeElement;
+  const editing = active?.name === 'question';
+  const selection = editing && [active.selectionStart, active.selectionEnd];
+  render();
+  if (editing) {
+    const input = content.querySelector('textarea[name="question"]');
+    input?.focus({ preventScroll: true });
+    input?.setSelectionRange(...selection);
+    input?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 async function sendChatTurn(turn) {
-  const conversation = chat;
+  const conversation = conversations[chatMode];
   if (turn.pending) return;
+  const savedId = chatMode === 'chat' && conversation.id;
+  if (savedId) pendingChats.set(savedId, conversation);
   turn.pending = true;
   turn.started = Date.now();
   turn.error = null;
-  render();
+  redrawChat(conversation);
   try {
-    const result = await api('/api/assistant', { body: turn.body });
+    let result = await api('/api/assistant', { body: turn.body });
+    while (turn.body.poll && result.status === 'pending' && result.request_id === turn.body.request_id) {
+      result = await api('/api/chats/requests/' + encodeURIComponent(turn.body.request_id));
+    }
     if (!result.answer && !result.answer_html) throw new Error('Ответ не получен.');
     turn.result = result;
     conversation.id = result.conversation_id || null;
+    if (result.title) conversation.title = result.title;
   } catch (error) {
     turn.error = error;
   } finally {
     turn.pending = false;
-    if (chat === conversation && tab === 'assistant') {
-      const active = document.activeElement;
-      const editing = active?.name === 'question';
-      const selection = editing && [active.selectionStart, active.selectionEnd];
-      await render();
-      if (editing && chat === conversation && tab === 'assistant') {
-        const input = content.querySelector('textarea[name="question"]');
-        input?.focus({ preventScroll: true });
-        input?.setSelectionRange(...selection);
-      }
-    }
+    if (savedId) pendingChats.delete(savedId);
+    redrawChat(conversation);
   }
 }
 
+function chatHeader(chat, busy, expired) {
+  const title = heading('Спросить');
+  const controls = element('div', 'chat-controls');
+  const history = button('Мои чаты', openChatHistory);
+  history.prepend(icon('history'));
+  history.disabled = busy;
+  controls.append(history);
+  if (!expired) {
+    const fresh = button('Новый разговор', () => {
+      if (chatMode === 'chat') rememberChatDraft();
+      conversations[chatMode] = newChat();
+      render(true);
+    });
+    fresh.prepend(icon('plus'));
+    fresh.title = 'Новый разговор';
+    fresh.setAttribute('aria-label', 'Новый разговор');
+    fresh.disabled = !!chat.uploading;
+    controls.append(fresh);
+  }
+  title.append(controls);
+  const modes = element('div', 'chat-modes');
+  for (const [mode, label, glyph] of [['chat', 'Чат с ИИ', 'chat'], ['study', 'По учёбе', 'cap']]) {
+    const control = button(label, () => {
+      if (chatMode === mode) return;
+      chatMode = mode;
+      render(true);
+    });
+    control.prepend(icon(glyph));
+    control.setAttribute('aria-pressed', String(chatMode === mode));
+    modes.append(control);
+  }
+  content.append(modes);
+  if (chatMode === 'chat' && chat.id) {
+    const row = element('div', 'chat-title');
+    const rename = button('Переименовать', () => manageChat(chat, 'rename'));
+    const remove = button('Удалить чат', () => manageChat(chat, 'delete'));
+    rename.disabled = remove.disabled = busy;
+    row.append(element('h2', '', chat.title || 'Новый чат'), rename, remove);
+    content.append(row);
+  }
+}
+
+function sameAttachments(turn, chat) {
+  return turn.body.conversation_id === (chat.id || undefined) && turn.files.length === chat.files.length &&
+    turn.files.every((file, index) => file.id === chat.files[index].id);
+}
+
+function askChat(text, retry = false) {
+  const chat = conversations[chatMode];
+  const last = chat.turns.at(-1);
+  const question = text.trim();
+  if (!question || last?.pending || chat.uploading || last?.error?.status === 410) return;
+  chat.fileError = '';
+  if (!retry) chat.draft = '';
+  if (last?.error && last.body.question === question && (retry || last.body.reasoning === chat.detailed) &&
+      sameAttachments(last, chat)) {
+    sendChatTurn(last);
+    return;
+  }
+  if (retry) chat.turns.pop();
+  const body = { question, request_id: crypto.randomUUID(), conversation_id: chat.id || undefined,
+    reasoning: chat.detailed };
+  if (chatMode === 'chat') {
+    body.mode = 'chat';
+    body.poll = true;
+  }
+  else {
+    body.document_id = chat.document;
+    if (!chat.id) {
+      body.item_id = chat.item?.id;
+      body.course = chat.course?.course || chat.item?.course;
+    }
+  }
+  const turn = { body, files: [...chat.files] };
+  chat.turns.push(turn);
+  sendChatTurn(turn);
+}
+
 function showAssistant() {
-  heading('Спросить');
+  const chat = conversations[chatMode];
+  const free = chatMode === 'chat';
   const { turns, item, course } = chat;
   const last = turns.at(-1);
   const expired = last?.error?.status === 410;
-  if (!expired && (turns.length || item || course || chat.draft)) {
-    content.append(button('Новый разговор', () => {
-      chat = newChat();
-      render(true);
-    }));
-  }
+  const busy = !!(last?.pending || chat.uploading);
+  chatHeader(chat, busy, expired);
   const log = element('div', 'chat-log');
   log.setAttribute('role', 'log');
   log.setAttribute('aria-label', 'Разговор');
   content.append(log);
-  const ask = text => {
-    if (!text.trim() || last?.pending || expired) return;
-    if (last?.error && last.body.question === text.trim() && last.body.reasoning === chat.detailed) {
-      chat.draft = '';
-      sendChatTurn(last);
-      return;
-    }
-    const turn = { body: { question: text.trim(), request_id: crypto.randomUUID(),
-      conversation_id: chat.id || undefined, reasoning: chat.detailed, document_id: chat.document,
-      ...(!chat.id && { item_id: item?.id, course: course?.course || item?.course }) } };
-    turns.push(turn);
-    chat.draft = '';
-    sendChatTurn(turn);
-  };
+  let previousFiles = '';
   for (const turn of turns) {
-    log.append(renderMathText(element('p', 'chat-question student-text'), turn.body.question));
+    const question = renderMathText(element('p', 'chat-question student-text'), turn.body.question);
+    const files = (turn.files || []).map(file => file.filename).join(', ');
+    if (files && files !== previousFiles) question.prepend(element('span', 'chat-turn-files', files));
+    previousFiles = files;
+    log.append(question);
     if (turn.result) {
       const response = assistantAnswer(turn.result);
       const choices = turn === last && chat.id && turn.result.choices;
       if (Array.isArray(choices) && choices.length) {
         const actions = element('div', 'student-actions');
-        for (const choice of choices) actions.append(button(choice, () => ask(choice)));
+        for (const choice of choices) actions.append(button(choice, () => askChat(choice)));
         response.append(actions);
       }
       log.append(response);
@@ -1462,54 +1731,97 @@ function showAssistant() {
       log.append(progress);
       showLocalProgress(progress, 'Готовлю ответ локально…', turn.started);
     } else if (turn.error) {
-      const message = expired && turn === last ? 'Время разговора истекло. Начни новый разговор с этим вопросом.'
+      const message = expired && turn === last ? (free ? 'Чат больше недоступен.' :
+        'Время разговора истекло. Начни новый разговор с этим вопросом.')
         : localFailure(turn.error);
       log.append(element('p', 'student-message', message));
       if (turn === last) {
         if (expired) log.append(button('Новый разговор', () => {
-          chat = newChat(turn.body.question);
+          conversations[chatMode] = newChat(turn.body.question);
           render(true);
         }));
-        else log.append(button('Повторить запрос', () => sendChatTurn(turn)));
+        else {
+          const retry = button(sameAttachments(turn, chat) ? 'Повторить запрос' : 'Отправить с текущими файлами',
+            () => askChat(turn.body.question, true));
+          retry.disabled = busy;
+          log.append(retry);
+        }
       }
     }
   }
+  if (last) log.scrollTop = log.lastElementChild.offsetTop - log.offsetTop;
   if (expired) return;
-  if (!turns.length && !item && !course) {
+  const form = element('form', 'card student-form chat-form');
+  if ((!chat.id || chat.document) && (item || course)) {
+    form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` :
+      (chat.document ? 'Поиск в файле · ' : '') + course.title));
+  }
+  const question = input(form, '', 'question', 'textarea', chat.draft);
+  question.setAttribute('aria-label', 'Вопрос');
+  question.rows = 2;
+  question.autocomplete = 'off';
+  question.placeholder = free ? 'Напиши сообщение или задай вопрос о файле' : 'Спроси об оценках, сроках или материалах';
+  question.required = true;
+  question.maxLength = 2000;
+  question.addEventListener('input', () => { chat.draft = question.value; });
+  const actions = element('div', 'chat-send');
+  if (free) chatFiles(form, actions, chat, busy);
+  const reasoning = input(actions, free ? 'Подробно' : 'Подробный учебный разбор', 'reasoning', 'checkbox');
+  reasoning.setAttribute('aria-label', 'Подробный учебный разбор');
+  reasoning.checked = chat.detailed;
+  reasoning.addEventListener('change', () => { chat.detailed = reasoning.checked; });
+  const send = element('button', 'action', free ? 'Отправить' : 'Получить ответ');
+  send.setAttribute('aria-label', 'Получить ответ');
+  send.title = 'Получить ответ';
+  send.type = 'submit';
+  send.append(icon('arrow'));
+  send.disabled = busy;
+  actions.append(send);
+  form.append(actions);
+  question.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && !event.shiftKey &&
+        (event.ctrlKey || event.metaKey || matchMedia('(pointer: fine)').matches)) {
+      event.preventDefault();
+      if (!event.repeat && !send.disabled) form.requestSubmit();
+    }
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!send.disabled && form.isConnected) askChat(question.value);
+  });
+  const note = preview ? 'Демонстрация без модели. Чаты и файлы доступны до перезагрузки страницы.' :
+    free ? localModel + ' учитывает последние сообщения и фрагменты файлов этого чата. ' +
+      'Переписка и текст файлов хранятся на компьютере с ботом до удаления. ' +
+      'Для оценок, сроков и поиска по смыслу с E5 выбери «По учёбе».' :
+      'Проверяю оценки, сроки и материалы по учебным данным. Для объяснений доступна локальная ' +
+      localModel + ', для поиска по смыслу — E5. Этот разговор не попадёт в «Мои чаты».';
+  if (turns.length && free) {
+    const info = element('details', 'subject chat-info');
+    info.append(element('summary', '', 'Память чата и файлы'), element('p', '', note));
+    form.append(info);
+  } else form.append(element('p', 'subject', note));
+  content.append(form);
+  if (!turns.length && !item && !course && !chat.files.length && !busy) {
     const examples = element('div', 'student-actions question-examples');
     for (const [label, prompt] of [
       ['Расписание', 'Какая у меня следующая пара?'],
       ['SmartLMS', 'Какие ближайшие дедлайны в SmartLMS?'],
       ['Учебный офис', 'В какие часы принимает учебный офис?'],
       ['Файлы курса', 'Найди материалы по линалу'],
-    ]) examples.append(button(label, () => ask(prompt)));
-    content.append(examples);
+    ]) {
+      const example = button(label, () => {
+        chatMode = 'study';
+        if (conversations.study.turns.at(-1)?.pending) {
+          render(true);
+          return;
+        }
+        conversations.study = newChat();
+        askChat(prompt);
+      });
+      examples.append(example);
+    }
+    content.append(element('p', 'subject', 'Быстрые вопросы по учёбе'), examples);
   }
-  const form = element('form', 'card student-form');
-  if ((!chat.id || chat.document) && (item || course)) {
-    form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` :
-      (chat.document ? 'Поиск в файле · ' : '') + course.title));
-  }
-  const question = input(form, 'Вопрос', 'question', 'textarea', chat.draft);
-  question.required = true;
-  question.maxLength = 2000;
-  question.addEventListener('input', () => { chat.draft = question.value; });
-  const reasoning = input(form, 'Подробный учебный разбор', 'reasoning', 'checkbox');
-  reasoning.checked = chat.detailed;
-  reasoning.addEventListener('change', () => { chat.detailed = reasoning.checked; });
-  form.append(element('p', 'subject', preview ?
-    'В макете ответы основаны на примерах. Локальная модель не запускается.' :
-    'Даты и оценки берутся из учебных данных. Для пояснений бот может использовать ' + localModel +
-    ', для поиска по смыслу — E5. Обе модели работают на компьютере с ботом.'));
-  const send = element('button', 'action', 'Получить ответ');
-  send.type = 'submit';
-  send.disabled = Boolean(last?.pending);
-  form.append(send);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    if (!send.disabled && form.isConnected) ask(question.value);
-  });
-  content.append(form);
   content.append(studyStatus());
 }
 

@@ -66,7 +66,7 @@ def _office(archive, names):
         yield number, '\n'.join(rows)
 
 
-def _pages(data, name, *, depth=0):
+def _pages(data, name, *, depth=0, allow_archives=True):
     if data.startswith(b'%PDF-'):
         from pypdf import PdfReader
         pdf = PdfReader(io.BytesIO(data))
@@ -90,6 +90,8 @@ def _pages(data, name, *, depth=0):
             if '[Content_Types].xml' in names:
                 for number, text in _office(archive, names):
                     yield name, number, text
+            elif not allow_archives:
+                raise SourceError('Вместо архива прикрепи отдельные файлы.')
             elif not depth:
                 for info in infos:
                     file = PurePosixPath(info.filename.replace('\\', '/'))
@@ -131,23 +133,28 @@ def readable(text):
     return len(words) >= 2 and (len(text) < 80 or sum(map(len, words)) >= .20 * len(text))
 
 
-def extract_document(data, name):
+def extract_document(data, name, *, chat=False):
     if not data or len(data) > MAX_BYTES:
         raise SourceError('Выбери непустой файл до 16 МБ')
     passages = []
     size = 0
     try:
-        for count, (filename, number, body) in enumerate(_pages(data, name), 1):
+        for count, (filename, number, body) in enumerate(_pages(data, name, allow_archives=not chat), 1):
             size += len(body)
             if size > MAX_TEXT or count > MAX_PAGES or number > MAX_PAGES:
                 raise SourceError('Документ слишком большой для локального поиска')
-            text = '\n'.join(normalize(line) for line in clean_text(body).splitlines() if line.strip())
+            text = clean_text(body.replace('\r\n', '\n'))
+            if chat and PurePosixPath(filename).suffix.casefold() in TEXT_FORMATS:
+                # Indentation, empty lines and tabs matter in code and tables.
+                text = text.rstrip()
+            else:
+                text = '\n'.join(normalize(line) for line in text.splitlines() if line.strip())
             while text:
                 end = len(text)
                 if end > 1250:
                     end = max(text.rfind('\n', 650, 1250), 0) or max(text.rfind(' ', 650, 1250), 0) or 1250
                 passages.append((filename, number, text[:end]))
-                text = text[end:].lstrip()
+                text = text[end:].lstrip('\n') if chat else text[end:].lstrip()
     except SourceError:
         raise
     except Exception as exc:
@@ -165,7 +172,7 @@ def worker():
     logging.disable(logging.CRITICAL)
     try:
         name = json.loads(sys.stdin.buffer.readline(4096))
-        result = {'passages': extract_document(sys.stdin.buffer.read(MAX_BYTES + 1), name)}
+        result = {'passages': extract_document(sys.stdin.buffer.read(MAX_BYTES + 1), name, chat='--chat' in sys.argv)}
     except SourceError as exc:
         result = {'error': str(exc)}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf-8'))

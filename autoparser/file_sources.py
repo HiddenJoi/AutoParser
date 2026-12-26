@@ -122,14 +122,17 @@ async def fetch_file(client, link):
     raise SourceError('Слишком много переходов к файлу')
 
 
-async def extract_isolated(data, filename):
+async def extract_isolated(data, filename, *, chat=False):
     """A corrupt PDF must not block Telegram or inherit API credentials."""
     if len(data) > MAX_BYTES:
         raise SourceError('Файл больше 16 МБ')
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         'PATH', 'PYTHONPATH', 'PYTHONHOME', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'LANG', 'VIRTUAL_ENV'}}
+    args = [sys.executable, '-B', '-m', 'autoparser.documents']
+    if chat:
+        args.append('--chat')
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, '-B', '-m', 'autoparser.documents', stdin=asyncio.subprocess.PIPE,
+        *args, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
     try:
         name = json.dumps(filename[:240], ensure_ascii=False).encode()

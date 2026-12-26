@@ -11,6 +11,7 @@ from .academic import item_id
 from .assistant_chat import Conversations, StudyAssistant
 from .assistant_lookup import search_terms
 from .answer_format import answer_payload
+from .chat_routes import add_chat_routes
 from .grade_questions import scenario_data
 from .model import SourceError, https_url, parse_deadline
 from .student_ai import measure_request
@@ -63,6 +64,7 @@ def pdf_preview(data, page):
 def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object):
     state = database.academic
     provider_access = asyncio.Lock()
+    chat_turn = add_chat_routes(app, database, owner_id, ai, provider_access, json_object)
     conversations = Conversations(database.connection)
     study_assistant = StudyAssistant(database, sources, owner_id, personal_owner_id, ai, provider_access)
 
@@ -186,6 +188,8 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
 
     async def assistant(request):
         body = await json_object(request)
+        if body.get('mode') == 'chat':
+            return await chat_turn(body)
         return web.json_response(await conversations.turn(owner_id, body, study_assistant.answer))
 
     async def notices(request):

@@ -15,7 +15,9 @@ LOG = logging.getLogger(__name__)
 MODEL = 'qwen3:4b-instruct'
 IDLE_SECONDS = 180
 REQUEST_SECONDS = 240
-STARTUP_SECONDS = 100
+# A cold start from a slow drive can take minutes before the first prompt
+# reaches the server. Keep that time separate from the generation deadline.
+STARTUP_SECONDS = 360
 MAX_PENDING = 3
 
 
@@ -71,6 +73,10 @@ class QwenRuntime:
                 '--host', '127.0.0.1', '--port', str(port), '--no-webui', '--no-slots', '--no-mmproj',
                 '-ngl', '0', '-np', '1', '-t', str(self.threads), '-tb', str(self.threads),
                 '-c', '4096', '--cache-ram', '128', '--jinja', '--reasoning', 'off']
+        if os.name == 'nt':
+            # Avoid allocating a second, repacked set of weights at cold start
+            # on Windows laptops with little spare memory.
+            args.append('--no-repack')
         environment = _environment(key)
         if os.name == 'posix':
             environment['LD_LIBRARY_PATH'] = str(self.server.parent)
@@ -139,7 +145,11 @@ class QwenRuntime:
                     raise SourceError('Локальная модель отключена.')
                 self._cancel_idle()
                 try:
-                    await self._start()
+                    try:
+                        await self._start()
+                    except (TimeoutError, httpx.TimeoutException) as exc:
+                        raise SourceError('Qwen3 не успела загрузиться. Проверь свободную память и нагрузку '
+                                          'на компьютер с ботом.') from exc
                     async with asyncio.timeout(REQUEST_SECONDS):
                         response = await self._client.post('/v1/chat/completions', json=payload)
                     if response.status_code in {400, 413}:

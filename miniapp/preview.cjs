@@ -56,6 +56,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
   const study = modules.studyDemo(shared);
   const schedule = modules.scheduleDemo(shared);
   const performance = modules.performanceDemo(shared);
+  const chats = modules.chatsDemo();
   if (snapshotOnly) return state.example();
   state.original = new Map(state.example().nodes.map(row => [row.kind + ':' + row.id, JSON.stringify(row)]));
   let latest;
@@ -82,6 +83,9 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
     const open = items.filter(item => !item.completed_at);
     const json = data => Response.json(data);
     if (options.signal?.aborted) throw options.signal.reason;
+    if (path.startsWith('/api/chats') || (path === '/api/assistant' && body.mode === 'chat')) {
+      return json(await chats(path, body, options.method || 'GET', options.body));
+    }
     if (localE5 && path === '/api/graph-ai' && options.method === 'GET') {
       const analysis = await analyse();
       if (options.signal?.aborted) throw options.signal.reason;
@@ -189,7 +193,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
 
 // Each module keeps its own scope, exactly as with the ES-module build. Only local named
 // exports are supported, so adding an external dependency cannot silently introduce a CDN.
-const fixtures = ['workspace', 'learning', 'schedule', 'performance', 'study'];
+const fixtures = ['workspace', 'learning', 'schedule', 'performance', 'study', 'chats'];
 if (process.argv[2] === '--graph-input') {
   const modules = Object.assign({}, ...fixtures.map(name => require('./demo/' + name + '.js')));
   process.stdout.write(JSON.stringify(demoApi(modules, {}, true)));

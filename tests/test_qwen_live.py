@@ -2,6 +2,7 @@
 import os
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -16,6 +17,45 @@ from test_miniapp import ORIGIN, OWNER, TOKEN, signed_data
 
 @unittest.skipUnless(os.getenv('AUTOPARSER_TEST_QWEN') == '1', 'requires local Qwen3 4B Instruct and llama.cpp')
 class LiveQwenTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_chat_remembers_user_and_reads_an_attachment(self):
+        ai = StudentAI.configured()
+        self.assertIsNotNone(ai)
+        self.addAsyncCleanup(ai.aclose)
+        db = Database(':memory:')
+        self.addCleanup(db.close)
+        headers = {'Authorization': 'tma ' + signed_data(OWNER), 'Origin': ORIGIN}
+        with patch.dict(os.environ, STUDENT_AI_BACKGROUND='0'):
+            app = make_miniapp(db, Sources(), TOKEN, OWNER, ORIGIN, OWNER, ai)
+            async with TestClient(TestServer(app), headers=headers) as client:
+                async def ask(text, chat_id=None):
+                    request_id = str(uuid4())
+                    response = await client.post('/api/assistant', json={
+                        'mode': 'chat', 'question': text, 'conversation_id': chat_id,
+                        'request_id': request_id, 'poll': True})
+                    while response.status == 202:
+                        self.assertEqual(await response.json(), {'status': 'pending', 'request_id': request_id})
+                        response = await client.get('/api/chats/requests/' + request_id)
+                    self.assertEqual(response.status, 200, await response.text())
+                    result = await response.json()
+                    self.assertEqual(result['model'], MODEL)
+                    self.assertEqual(result['model_calls'], 1)
+                    self.assertEqual(result['cost_usd'], 0)
+                    return result
+
+                first = await ask('Мой проект называется «Кедр». Запомни его название. Ответь только «Хорошо».')
+                chat_id = first['conversation_id']
+                await ask('Чему равно два плюс три? Ответь одним числом.', chat_id)
+                path = '/api/chats/' + chat_id
+                uploaded = await client.post(path + '/files?filename=plan.txt',
+                                             data='Номер аудитории для защиты проекта — 538.'.encode())
+                self.assertEqual(uploaded.status, 200, await uploaded.text())
+                result = await ask('Как называется мой проект и в какой аудитории по файлу пройдёт защита? '
+                                   'Назови только название и номер.', chat_id)
+                self.assertIn('кедр', result['answer'].casefold())
+                self.assertIn('538', result['answer'])
+                self.assertEqual(result['sources'][0]['filename'], 'plan.txt')
+                self.assertEqual(len((await (await client.get(path)).json())['turns']), 3)
+
     async def test_real_model_through_offline_miniapp(self):
         ai = StudentAI.configured()
         self.assertIsNotNone(ai)

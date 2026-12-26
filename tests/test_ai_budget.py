@@ -81,6 +81,7 @@ class QwenRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[args.index('--host') + 1], '127.0.0.1')
         self.assertIn('--offline', args)
         self.assertIn('--no-webui', args)
+        self.assertEqual('--no-repack' in args, os.name == 'nt')
         env = self.launch.call_args.kwargs['env']
         for k in ('TELEGRAM_BOT_TOKEN', 'STUDENT_AI_API_KEY', 'HTTPS_PROXY', 'LLAMA_ARG_HOST'):
             self.assertNotIn(k, env)
@@ -110,7 +111,7 @@ class QwenRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await self.ai.generate('system', 'text')
         self.process.poll.return_value = None
         self.ready = False
-        with patch('autoparser.local_qwen.STARTUP_SECONDS', .1), self.assertRaises(SourceError):
+        with patch('autoparser.local_qwen.STARTUP_SECONDS', .1), self.assertRaisesRegex(SourceError, 'загрузиться'):
             await self.ai.generate('system', 'text')
         self.assertIsNone(self.ai.runtime._client)
         self.assertFalse(self.queries)

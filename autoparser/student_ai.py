@@ -233,6 +233,11 @@ class StudentAI:
                                     max_tokens=max_tokens, schema=schema, background=background)
         return text
 
+    async def chat(self, messages, *, max_tokens):
+        """Free chat has no tools and must never receive study tool results."""
+        text, _ = await self._reply(messages, max_tokens=max_tokens)
+        return text
+
     async def extract(self, note, subject, reference, context=None):
         raw = await self.generate(EXTRACTION_INSTRUCTIONS,
                                   json.dumps({'note': note, 'context': context}, ensure_ascii=False),

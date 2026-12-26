@@ -1,6 +1,7 @@
 """Loopback test fixture. It never opens the configured project database or a real bot."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -14,12 +15,19 @@ from autoparser.learning import Learning
 from autoparser.miniapp import make_miniapp
 from autoparser.model import now_moscow
 from autoparser.store import Database
+from autoparser.student_ai import StudentAI
 from test_miniapp import OWNER, ORIGIN, TOKEN, signed_data
 
 
 async def run():
     db = Database(':memory:')
+    ai = None
     try:
+        if '--live-chat' in sys.argv:
+            os.environ['STUDENT_AI_BACKGROUND'] = '0'
+            ai = StudentAI.configured()
+            if not ai:
+                raise RuntimeError('Configure local Qwen for the live chat test')
         db.set_group(OWNER, '262-1')
         with db.connection:
             db.academic.apply(OWNER, 'limits', dict(title='Предел последовательности',
@@ -46,16 +54,18 @@ async def run():
         lab.change(dict(action='answer', id=current, ticket_id=ticket, revision=0, answer='Для любого эпсилон…'))
         lab.change(dict(action='seal', id=current))
         lab.change(dict(action='grade', id=current, ticket_id=ticket, result='practice'))
-        app = make_miniapp(db, Sources(), TOKEN, OWNER, ORIGIN, OWNER, static=Path('miniapp/public').resolve())
+        app = make_miniapp(db, Sources(), TOKEN, OWNER, ORIGIN, OWNER, ai, static=Path('miniapp/public').resolve())
         # Windows can hold the CRT input lock while the Node harness blocks on stdin.
         # Import native dependencies before opening that pipe. Model loading is still lazy.
-        if semantic.configured() and sys.platform == 'win32':
+        if not ai and semantic.configured() and sys.platform == 'win32':
             import numpy, onnxruntime, tokenizers  # noqa: F401
         async with TestServer(app, host='127.0.0.1') as server:
             print(json.dumps(dict(server=str(server.make_url('/')), origin=ORIGIN, fixture=signed_data(),
                                   neural=semantic.configured())), flush=True)
             await asyncio.to_thread(sys.stdin.readline)
     finally:
+        if ai:
+            await ai.aclose()
         db.close()
 
 

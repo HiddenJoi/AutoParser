@@ -17,6 +17,7 @@ async function run() {
     const origin = 'https://fixture.test';
     const assets = path.resolve(__dirname, '../miniapp/public');
     const errors = [], calls = [];
+    let requestId, polls = 0;
     const hold = deferred(), lesson = deferred(), note = deferred(), review = deferred();
     const { learningDemo } = await import('../miniapp/demo/learning.js');
     const state = {};
@@ -58,6 +59,12 @@ async function run() {
         return reply({ decision: 'reject' });
       }
       if (p === '/api/assistant') {
+        if (body.question === 'Дождаться') {
+          assert.equal(body.mode, 'chat');
+          assert.equal(body.poll, true);
+          requestId = body.request_id;
+          return reply({ status: 'pending', request_id: requestId }, 202);
+        }
         if (body.question === 'Разбор') {
           await hold.wait;
           return reply({ ...generated, retrieval_model: 'intfloat/multilingual-e5-small' });
@@ -67,6 +74,11 @@ async function run() {
         if (body.question === 'Пусто') return reply({ answer: 'Нет источника', status: 'insufficient' });
         if (body.question === 'Пауза') return reply({}, 504);
         return reply({ error: 'model unavailable' }, 503);
+      }
+      if (requestId && p === '/api/chats/requests/' + requestId) {
+        assert.equal(request.method(), 'GET');
+        if (++polls === 1) return reply({ status: 'pending', request_id: requestId }, 202);
+        return reply({ ...generated, answer: 'Дождались результата' });
       }
       if (p === '/api/tutor') {
         if (!body) return reply({ ...flags, topics: [] });
@@ -130,6 +142,10 @@ async function run() {
     assert.equal(count('/api/assistant'), 5);
     await ask('Недоступно');
     await page.getByText(/Qwen3 4B Instruct недоступна/).waitFor();
+    await ask('Дождаться');
+    await page.getByText('Дождались результата').waitFor();
+    assert.equal(polls, 2);
+    assert.equal(calls.filter(call => call.question === 'Дождаться').length, 1);
     await clean();
 
     await button('Входящие').click();

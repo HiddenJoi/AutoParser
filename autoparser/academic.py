@@ -297,7 +297,7 @@ class AcademicState:
             filters.append('field = ?')
             params.append(field)
         rows = self.connection.execute('''
-            SELECT id, item_id, title, field, previous, current, source, url, observed_at, evidence
+            SELECT id, item_id, title, field, previous, current, source, url, observed_at, evidence, course
             FROM academic_changes AS c WHERE c.user_id = ? AND scope IN (?, ?, '*', 'personal', 'grade', 'manual')
               AND NOT EXISTS (
                   SELECT 1 FROM source_status s WHERE s.access_kind='unknown' AND s.source=c.source

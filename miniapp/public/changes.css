@@ -1,0 +1,119 @@
+.change-log {
+  container: change-log / inline-size;
+  max-width: 68rem;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.change-log .ch-head, .change-log .ch-tabs, .change-log .ch-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .48rem .7rem;
+}
+.change-log .ch-head { justify-content: space-between; }
+.change-log button { border-radius: 2px; }
+.change-log .ch-tabs {
+  gap: .3rem;
+  padding: .85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.change-log .ch-tabs button { background: transparent; border-color: transparent; }
+.change-log .ch-tabs button:hover { background: var(--surface-active); }
+.change-log button[aria-pressed=true] {
+  background: var(--selected);
+  border-color: var(--outline);
+  color: var(--accent);
+}
+.change-log .ch-zone, .change-log .ch-course, .change-log .ch-time, .change-log .ch-status,
+.change-log .ch-unavailable { color: var(--muted); }
+.change-log .ch-zone { margin-left: auto; font-size: .88rem; }
+.change-log .ch-day > h2 {
+  font-size: 1rem;
+  padding: 1.4rem 0 .58rem;
+  border-bottom: 1px solid var(--line);
+  letter-spacing: 0;
+}
+.change-log .ch-entry {
+  display: grid;
+  grid-template-columns: 3.9rem minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: start;
+  border-bottom: 1px solid var(--line);
+  padding: 1rem 0;
+}
+.change-log .ch-time {
+  border-right: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  font-size: .92rem;
+}
+.change-log .ch-info { gap: .14rem .65rem; font-size: .91rem; }
+.change-log .ch-kind { color: var(--accent); font-weight: 600; }
+.change-log .ch-course { border-left: 1px solid var(--border); padding-left: .65rem; }
+.change-log .ch-entry h3 { margin: .25rem 0 0; line-height: 1.3; font-size: 1.13rem; }
+.change-log .ch-link { background: transparent; }
+.change-log .ch-comparison { margin-top: .65rem; }
+.change-log .ch-content { font-size: .97rem; }
+.change-log .ch-preview > div {
+  padding: .13rem 0;
+  display: grid;
+  gap: .45rem;
+  grid-template-columns: 1.15rem minmax(0, 1fr);
+}
+.change-log .ch-sign { font-weight: 700; color: var(--ch-color); }
+.change-log .ch-added { --ch-color: var(--accent); }
+.change-log .ch-removed { --ch-color: var(--warning); }
+.change-log :is(ins, del) {
+  color: var(--ch-color);
+  background: color-mix(in srgb, var(--ch-color) 13%, transparent);
+  font-weight: 560;
+  text-decoration: none;
+  box-decoration-break: clone;
+}
+.change-log .ch-details summary {
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent);
+  font-size: .92rem;
+  font-weight: 550;
+  padding: .38rem 0;
+}
+.change-log .ch-comparison:has(.ch-details[open]) .ch-preview { display: none; }
+.change-log .ch-versions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  margin-top: .35rem;
+}
+.change-log .ch-versions > div + div { border-left: 1px solid var(--border); }
+.change-log .ch-versions .ch-content { white-space: pre-wrap; padding: .75rem; }
+.change-log .ch-versions .ch-sign {
+  display: block;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: .42rem .75rem;
+  font-size: .9rem;
+}
+.change-log .ch-status:not(:empty) { padding: .9rem 0; }
+.change-log .ch-more { margin-top: 1rem; }
+@container change-log (max-width: 47rem) {
+  .change-log .ch-entry { grid-template-columns: 3.55rem minmax(0, 1fr); gap: .55rem .7rem; }
+  .change-log .ch-link { grid-column: 2; justify-self: start; }
+  .change-log .ch-versions { grid-template-columns: 1fr; }
+  .change-log .ch-versions > div + div { border-left: 0; border-top: 1px solid var(--border); }
+}
+@container change-log (max-width: 35rem) {
+  .change-log h1 { font-size: 1.72rem; }
+  .change-log .ch-zone { width: 100%; margin-top: .35rem; }
+  .change-log .ch-tabs { gap: .2rem; }
+  .change-log .ch-tabs button { padding: .35rem .5rem; }
+  .change-log .ch-info { display: grid; }
+  .change-log .ch-course { border: 0; padding: 0; }
+  .change-log .ch-body { display: contents; }
+  .change-log .ch-entry h3, .change-log .ch-comparison, .change-log .ch-link { grid-column: 1 / -1; margin: 0; }
+  .change-log .ch-entry h3 { font-size: 1.05rem; }
+}
+@container change-log (max-width: 21rem) {
+  .change-log .ch-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .change-log .ch-zone { grid-column: 1 / -1; }
+}

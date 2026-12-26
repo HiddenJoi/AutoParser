@@ -1,6 +1,9 @@
 services:
   bot:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_NEURAL: "${INSTALL_NEURAL:-0}"
     init: true
     restart: unless-stopped
     env_file:

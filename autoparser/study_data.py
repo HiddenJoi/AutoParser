@@ -112,8 +112,9 @@ class StudyData:
                                                 'WHERE owner IN (0,?) ORDER BY source', (owner,))]
         wiki = [dict(r) for r in self.db.execute('SELECT course,checked,stale FROM wiki_reference ORDER BY course')]
         docs = [dict(r) for r in self.db.execute(
-            'SELECT origin,COUNT(*) AS total,COUNT(checked) AS indexed,COUNT(error) AS failed, '
-            'COALESCE(SUM(pages),0) AS pages FROM study_document WHERE owner IN (0,?) GROUP BY origin', (owner,))]
+            'SELECT origin,COUNT(*) AS total,COUNT(checked) FILTER (WHERE error IS NULL) AS indexed,'
+            'COUNT(error) AS failed,COALESCE(SUM(pages) FILTER (WHERE error IS NULL),0) AS pages '
+            'FROM study_document WHERE owner IN (0,?) GROUP BY origin', (owner,))]
         return dict(sources=rows, wiki=wiki, documents=docs)
 
     @staticmethod
@@ -186,7 +187,7 @@ class StudyData:
 
     def search(self, owner, terms, *, courses=(), identities=(), page=None, limit=8, group=None):
         """Use only literal prefixes, never pass user input to the FTS query parser."""
-        where, args = ['d.owner IN (0,?)', 'd.checked IS NOT NULL'], [owner]
+        where, args = ['d.owner IN (0,?)', 'd.checked IS NOT NULL', 'd.error IS NULL'], [owner]
         where.append("(d.audiences='*' OR instr(','||d.audiences||',', ','||?||',')>0)")
         args.append((group or '').split('-')[0])
         words = list(dict.fromkeys(t for t in terms if re.fullmatch(r'\w{2,50}', t)))[:24]

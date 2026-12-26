@@ -1,5 +1,6 @@
 **
 !requirements.txt
+!requirements-neural.txt
 !autoparser/
 !autoparser/*.py
 !autoparser/pad_sources.json
@@ -9,4 +10,6 @@
 !miniapp/public/*.html
 !miniapp/public/*.css
 !miniapp/public/*.js
+!miniapp/public/*.woff2
+!miniapp/public/*-LICENSE.txt
 **/__pycache__/

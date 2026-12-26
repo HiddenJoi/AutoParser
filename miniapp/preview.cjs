@@ -4,7 +4,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const asset = file => readFileSync(join(__dirname, 'public', file), 'utf8');
 
-function demoApi() {
+function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
   const group = '262-1';
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
   const day = offset => new Date(Date.parse(today) + offset * 86400000).toISOString().slice(0, 10);
@@ -48,12 +48,49 @@ function demoApi() {
   const notices = { digest_hour: 9, quiet_start: 22, quiet_end: 8, reminders: true };
   const attempts = [];
   const materials = [];
-  return async function request(url, options) {
+  const state = { attempts, materials };
+  const shared = { items, courses, day, today, group, state, graphSample };
+  const workspace = modules.workspaceDemo(shared);
+  const learning = modules.learningDemo(shared);
+  const schedule = modules.scheduleDemo(shared);
+  const performance = modules.performanceDemo(shared);
+  if (snapshotOnly) return state.example();
+  state.original = new Map(state.example().nodes.map(row => [row.kind + ':' + row.id, JSON.stringify(row)]));
+  let latest;
+  function analyse() {
+    const body = JSON.stringify(state.example());
+    if (latest?.body === body) return latest.pending;
+    const pending = window.fetch(location.pathname, {
+      method: 'POST', credentials: 'omit', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body,
+    }).then(result => {
+      if (!result.ok) throw new Error('Локальный анализ недоступен. Проверь запуск E5.');
+      return result.json();
+    }).catch(error => {
+      if (latest?.pending === pending) latest = undefined;
+      throw error;
+    });
+    latest = { body, pending };
+    return pending;
+  }
+  return async function request(url, options = {}) {
     const path = new URL(url).pathname;
+    const query = new URL(url).searchParams;
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : {};
     const open = items.filter(item => !item.completed_at);
     const json = data => Response.json(data);
-    if (path === '/api/agenda') return json({ group, items, changes: [] });
+    if (options.signal?.aborted) throw options.signal.reason;
+    if (localE5 && path === '/api/graph-ai' && options.method === 'GET') {
+      const analysis = await analyse();
+      if (options.signal?.aborted) throw options.signal.reason;
+      return json(analysis.available ? workspace(path, body, query, options.method, analysis) : analysis);
+    }
+    const module = path.startsWith('/api/learning') ? learning : path.startsWith('/api/schedule') ? schedule :
+      path.startsWith('/api/performance') ? performance :
+      (path.startsWith('/api/workspace') || path === '/api/graph-ai') ? workspace : null;
+    if (module) return json(await module(path, body, query, options.method || 'GET'));
+    if (path === '/api/agenda') return json({ group, items, changes: [],
+      active: workspace('/api/workspace/focus', {}, query).active });
     if (path === '/api/homework') return json({ group, items: open.filter(item => item.deadline) });
     if (path === '/api/proposals') return json({ items: [], ai_enabled: false });
     if (path === '/api/imports') {
@@ -61,9 +98,15 @@ function demoApi() {
       const item = items.find(row => row.id === body.target_id);
       const fields = { title: body.title, subject: body.subject, deadline: body.deadline,
         duration: body.duration, requirements: body.requirements };
+      if (item) for (const field of ['title', 'deadline', 'requirements']) {
+        if (item[field] !== fields[field]) state.events.unshift({
+          id: state.events.length + 1, title: item.title, item_id: item.id, course: item.course, field,
+          previous: item[field], current: fields[field], observed_at: new Date().toISOString(),
+        });
+      }
       return json(save(item ? { ...item, ...fields } : fields));
     }
-    if (path.endsWith('/status')) {
+    if (path.startsWith('/api/items/') && path.endsWith('/status')) {
       const item = items.find(row => row.id === path.split('/')[3]);
       return json(save({ ...item, completed_at: body.done ? today : null }));
     }
@@ -87,13 +130,31 @@ function demoApi() {
       return json(attempts[0]);
     }
     if (path === '/api/materials') {
-      materials.push({ ...body, material_id: String(materials.length) });
-      return json({});
+      if (options.method !== 'POST') return json({ items: materials });
+      const id = 'mat-' + (materials.length + 1);
+      materials.push({ ...body, id, material_id: id, body: body.text });
+      state.events.unshift({ id, title: body.title, kind: 'material', field: 'material', observed_at: new Date().toISOString() });
+      return json({ id });
     }
     if (path.startsWith('/api/materials/')) {
-      const entry = materials[Number(path.split('/').pop())];
-      return json({ ...entry, body: entry.text, url: null });
+      const entry = materials.find(row => row.id === path.split('/').pop());
+      return json(entry);
     }
+    if (path === '/api/hse/status') return json({ catalog: courses, group, wiki: [], sources: [], documents: [] });
+    if (path === '/api/hse/documents' && options.method === 'GET') return json({ documents: state.documents });
+    if (path.startsWith('/api/hse/documents/') && path.endsWith('/forget')) {
+      state.documents = state.documents.filter(doc => doc.id !== path.split('/')[4]);
+      return json({ ok: true });
+    }
+    if (path === '/api/hse/upload' && options.body instanceof File && /\.(txt|md|tex)$/i.test(options.body.name)) {
+      const text = await options.body.text();
+      const row = { id: 'preview-doc-' + Date.now(), title: options.body.name, course: query.get('course'), pages: 1,
+        kind: 'document', checked: new Date().toISOString(), origin: 'user', body: text, offset: 0, next: null, previous: null,
+        passages: [{ filename: options.body.name, page: 1, text }] };
+      state.documents.push(row);
+      return json(row);
+    }
+    if (path.startsWith('/api/hse/')) throw new Error('В макете доступна локальная загрузка .txt, .md и .tex.');
     if (path === '/api/assistant') {
       const task = items.find(row => row.id === body.item_id) || open[0];
       const hint = task ? 'Ближайшая работа — «' + task.title + '». Срок сдачи — ' + task.deadline_label.toLowerCase() + '.' :
@@ -122,18 +183,47 @@ function demoApi() {
   };
 }
 
-const script = asset('app.js').replace("import { apiBaseUrl } from './config.js';", () =>
-  `const apiBaseUrl = 'https://preview.invalid';
-   const fetch = (${demoApi.toString()})();
-   window.Telegram = { WebApp: { initData: 'preview', ready() {}, expand() {} } };`);
+// Each module keeps its own scope, exactly as with the ES-module build. Only local named
+// exports are supported, so adding an external dependency cannot silently introduce a CDN.
+const fixtures = ['workspace', 'learning', 'schedule', 'performance'];
+if (process.argv[2] === '--graph-input') {
+  const modules = Object.assign({}, ...fixtures.map(name => require('./demo/' + name + '.js')));
+  process.stdout.write(JSON.stringify(demoApi(modules, {}, true)));
+  process.exitCode = 0;
+  return;
+}
+function inlineModule(source) {
+  const exports = [];
+  const module = source.replace(/^export ((?:async )?function (\w+))/gm, (_, declaration, name) => {
+    exports.push(name);
+    return declaration;
+  });
+  if (!exports.length || /^(import|export)\s/m.test(module)) throw new Error('Unexpected module format');
+  return 'const {' + exports + '} = (() => {\n' + module + '\nreturn {' + exports + '};\n})();\n';
+}
+const sample = JSON.parse(readFileSync(join(__dirname, 'demo/graph-sample.json'), 'utf8'));
+const localE5 = process.argv[2] === '--local-e5';
+const demos = fixtures.map(name => inlineModule(readFileSync(join(__dirname, 'demo', name + '.js'), 'utf8'))).join('');
+const script = demos + asset('app.js').replace(/^import .*? from '\.\/([\w-]+\.js)';/gm, (_, file) => {
+  if (file !== 'config.js') return inlineModule(asset(file));
+  return "const apiBaseUrl = 'https://preview.invalid';\nconst fetch = (" + demoApi.toString() +
+    ')({' + fixtures.map(name => name + 'Demo') + '}, ' + JSON.stringify(localE5 ? {} : sample) +
+    ', false, ' + localE5 + ');\n' +
+    "window.Telegram = { WebApp: { initData: 'preview', ready() {}, expand() {} } };";
+});
 const font = readFileSync(join(__dirname, 'public', 'SourceSans3.woff2')).toString('base64');
-const css = asset('style.css').replace('./SourceSans3.woff2', 'data:font/woff2;base64,' + font);
+const inlineScript = source => source.replace(/<\/script/gi, '<\\/script');
 const page = asset('index.html')
+  .replace('<html lang="ru"', '<html lang="ru" data-preview')
   .replace('<title>AutoParser</title>', '<title>AutoParser · Интерактивный макет</title>')
-  .replace('<link rel="stylesheet" href="./style.css">', () =>
-    '<!-- ' + asset('SourceSans3-LICENSE.txt') + ' -->\n<style>' + css + '</style>')
+  .replace(/<link rel="stylesheet" href="\.\/([\w-]+\.css)">/g, (_, file) =>
+    (file === 'style.css' ? '<!-- ' + asset('SourceSans3-LICENSE.txt') + ' -->\n' : '') +
+    '<style>' + asset(file).replace('./SourceSans3.woff2', 'data:font/woff2;base64,' + font) + '</style>')
+  .replace(/<script src="\.\/(marked|katex)\.min\.js" defer><\/script>/g, (_, name) =>
+    '<!-- ' + asset(name + '-LICENSE.txt').replaceAll('--', '—') + ' -->\n<script>' +
+    inlineScript(asset(name + '.min.js')) + '</script>')
   .replace('<script src="https://telegram.org/js/telegram-web-app.js" defer></script>', '')
-  .replace('<script src="./app.js" type="module"></script>', () => '<script type="module">' + script + '</script>')
+  .replace('<script src="./app.js" type="module"></script>', () => '<script type="module">' + inlineScript(script) + '</script>')
   .replace('</main>', '</main><footer class="subject">Макет · Данные вымышлены. Изменения хранятся до перезагрузки.</footer>');
-if (process.argv[2]) writeFileSync(process.argv[2], page);
+if (process.argv[2] && !localE5) writeFileSync(process.argv[2], page);
 else process.stdout.write(page);

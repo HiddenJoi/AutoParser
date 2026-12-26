@@ -1,4 +1,13 @@
 import { apiBaseUrl } from './config.js';
+import { createStudio } from './studio.js';
+import { mountSchedule } from './schedule.js';
+import { mountSimulator, mountAnalytics } from './performance.js';
+import { mountGraph, mountExams } from './learning.js';
+import { mountChanges } from './changes.js';
+import { graphNeighbours, mountMaterials, mountNotes, reviewAnswer, splitReader } from './desk.js';
+import { mountFocus } from './focus.js';
+import { renderMarkup } from './markup.js';
+import { addOfflineControls } from './offline.js';
 
 const telegram = window.Telegram?.WebApp;
 const content = document.querySelector('#content');
@@ -23,6 +32,13 @@ let subjectFilter = '';
 let request;
 let selectedItem = null;
 let chat = newChat();
+let routeParams = {};
+const screens = {
+  schedule: mountSchedule, simulator: mountSimulator, analytics: mountAnalytics,
+  graph: mountGraph, exams: mountExams, changes: mountChanges, notes: mountNotes,
+  materials: mountMaterials, focus: mountFocus,
+};
+const studio = createStudio({ element, icon, button, api, navigate, authenticated: !!telegram?.initData });
 
 function newChat(draft = '', item = null, course = null) {
   return { draft, item, course, id: null, turns: [], detailed: false };
@@ -95,7 +111,7 @@ function notice(text, actionLabel, action) {
   content.append(box);
 }
 
-function sourceLink(url, title) {
+function sourceLink(url, title, type = 'задания') {
   let target;
   try { target = new URL(url); } catch { return null; }
   if (target.protocol !== 'https:' || target.username || target.password) return null;
@@ -103,7 +119,7 @@ function sourceLink(url, title) {
   link.href = target.href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.setAttribute('aria-label', `Источник задания «${title}»`);
+  link.setAttribute('aria-label', `Источник ${type} «${title}»`);
   if (telegram?.openLink) {
     link.addEventListener('click', (event) => {
       event.preventDefault();
@@ -213,6 +229,7 @@ function pickList(items, choose) {
 }
 
 function back() {
+  if (screens[tab]) return studio.go('today');
   if (tab !== 'grades' || !subject) return;
   if (section && subject.sections.length > 1) section = null;
   else subject = section = null;
@@ -247,7 +264,11 @@ function showGrades(data) {
   if (!subject) {
     heading('Мои оценки');
     if (!data.hint && data.overall_ranking) showOverallRanking(data.overall_ranking);
-    content.append(button('Рассчитать итоговую', showGrading, 'grade-calculator'));
+    const tools = element('div', 'studio-grade-tools');
+    tools.append(button('Симулятор оценок', () => studio.go('simulator'), 'primary'),
+      button('Аналитика', () => studio.go('analytics')),
+      button('Рассчитать итоговую', showGrading, 'grade-calculator'));
+    content.append(tools);
     if (data.hint || !data.subjects.length) {
       notice(data.hint || 'Для выбранной группы пока нет ведомостей. Источники доступны через /status.');
     } else {
@@ -260,6 +281,7 @@ function showGrades(data) {
     return;
   }
 
+  studio.remember('grades', { gradeSubject: subject }, subject.title, 'grades');
   content.append(button(section && subject.sections.length > 1 ? '← К разделам' : '← К предметам', back, 'back'));
   const askCourse = button('Спросить о предмете', () => openTab('assistant', null, `Мои оценки по ${subject.title}?`, subject));
   if (!section) {
@@ -273,7 +295,9 @@ function showGrades(data) {
   }
 
   heading(section.title);
-  content.append(element('p', 'context', subject.title), askCourse);
+  const gradeTools = element('div', 'studio-grade-tools');
+  gradeTools.append(askCourse, button('Симулятор оценок', () => studio.go('simulator', { course: subject.course })));
+  content.append(element('p', 'context', subject.title), gradeTools);
   if (data.hint) {
     notice(data.hint);
     return;
@@ -416,12 +440,20 @@ async function api(path, options = {}) {
 }
 
 function openTab(next, item = null, question = '', course = null) {
+  studio.go(next, { item, question, course });
+}
+
+function navigate(next, params) {
+  const { item = null, question = '', course = null } = params;
   if (next === 'assistant' && (item || course || question)) {
     if (item || course) chat = newChat(question, item, course);
     else chat.draft = question;
+    if (params.documentId) chat.document = params.documentId;
   }
   tab = next;
-  subject = section = null;
+  routeParams = params;
+  subject = params.gradeSubject || null;
+  section = subject?.sections.length === 1 ? subject.sections[0] : null;
   selectedItem = item;
   render(true);
 }
@@ -644,7 +676,8 @@ function subjectChoices(items, onSelect) {
   const all = button('Все предметы', () => select(all, null));
   all.prepend(icon('book'));
   all.append(element('span', '', items.length));
-  all.setAttribute('aria-pressed', 'true');
+  const initial = counts.has(routeParams.subjectName) ? routeParams.subjectName : null;
+  all.setAttribute('aria-pressed', String(!initial));
   panel.append(all);
   function select(control, name) {
     panel.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
@@ -658,13 +691,16 @@ function subjectChoices(items, onSelect) {
     });
     choice.prepend(icon('folder'));
     choice.append(element('span', '', count));
-    choice.setAttribute('aria-pressed', 'false');
+    choice.setAttribute('aria-pressed', String(initial === name));
     panel.append(choice);
   }
   return panel;
 }
 
-function showToday({ group, items, changes }) {
+function showToday({ group, items, changes, active }) {
+  studio.setTimer(active);
+  const sessionItem = items.find(item => item.id === active?.item_id);
+  const openTimer = () => studio.go('focus', { itemId: active.item_id });
   const row = heading('Сегодня', group);
   row.classList.add('today-heading');
   const date = new Intl.DateTimeFormat('ru-RU', {
@@ -682,14 +718,24 @@ function showToday({ group, items, changes }) {
   const groups = element('div', 'agenda-groups');
   let day = null;
   let bucket = null;
-  let selectedSubject = null;
+  let selectedSubject = items.some(item => item.subject === routeParams.subjectName) ? routeParams.subjectName : null;
   const { figure, calendar } = weekChart(items, selected => {
     day = selected;
     filterTasks();
   });
-  overview.append(row, figure);
+  overview.append(row);
+  if (sessionItem) {
+    const timer = button('', openTimer, 'studio-resume');
+    timer.append(icon(active.running ? 'focus' : 'pause'),
+      element('span', '', (active.running ? 'В работе' : 'На паузе') + ' · ' + sessionItem.title), icon('arrow'));
+    overview.append(timer);
+  }
+  overview.append(figure);
   if (items.length) sidebar.append(subjectChoices(items, selected => {
     selectedSubject = selected;
+    routeParams = { subjectName: selected };
+    if (selected) studio.remember('today', routeParams, selected);
+    else studio.entered('today');
     filterTasks();
   }));
   tools.append(calendar, todayActions());
@@ -812,6 +858,10 @@ function showToday({ group, items, changes }) {
       const status = element('p', 'student-message');
       status.setAttribute('role', 'status');
       controls.append(button(item.completed_at ? 'Открыть снова' : 'Выполнено', async (event) => {
+        if (item === sessionItem && !item.completed_at) {
+          studio.notify('Сначала заверши таймер, чтобы сохранить время.');
+          return openTimer();
+        }
         event.currentTarget.disabled = true;
         const control = event.currentTarget;
         try {
@@ -826,6 +876,12 @@ function showToday({ group, items, changes }) {
       controls.children[0].prepend(icon('done'));
       controls.children[1].prepend(icon('edit'));
       controls.children[2].prepend(icon('chat'));
+      if (!item.completed_at || item === sessionItem) {
+        const label = item === sessionItem ? 'К таймеру' : sessionItem ? 'Открыть задание' : 'Начать работу';
+        const start = button(label, () => studio.go('focus', { itemId: item.id, start: !sessionItem }), 'studio-start jelly');
+        start.prepend(icon(sessionItem ? 'focus' : 'play'));
+        controls.prepend(start);
+      }
       if (link) controls.append(link);
       card.append(controls, status);
       list.append(card);
@@ -835,7 +891,14 @@ function showToday({ group, items, changes }) {
   }
   tools.append(settings);
   agenda.append(groups);
+  if (selectedSubject) {
+    studio.remember('today', { subjectName: selectedSubject }, selectedSubject);
+    filterTasks();
+  }
   if (changes.length) agenda.append(element('h2', '', 'Последние изменения'), changeList(changes));
+  const feed = button('Центр изменений', () => studio.go('changes'), 'studio-shortcut');
+  feed.prepend(icon('history'));
+  agenda.append(feed);
 }
 
 function showPlan() {
@@ -844,8 +907,13 @@ function showPlan() {
   dialog = element('dialog', 'card student-plan');
   dialog.setAttribute('aria-label', 'План на неделю');
   const form = element('form', 'student-form');
-  form.append(element('h2', '', 'План на неделю'), element('p', 'subject',
-    'Добавь свободные окна на ближайшие семь дней. Время московское.'));
+  const schedule = button('Подобрать окна в расписании', () => {
+    dialog.close();
+    studio.go('schedule', { autoPlan: true });
+  }, 'primary jelly');
+  schedule.prepend(icon('calendar'));
+  form.append(element('h2', '', 'План на неделю'), schedule, element('p', 'subject',
+    'Автоподбор учитывает пары, дорогу и личные планы. Или укажи свободные окна вручную на ближайшие семь дней. Время московское.'));
   const fields = element('div', 'student-form');
   const windows = [];
   const addWindow = () => {
@@ -1049,7 +1117,7 @@ function materialResult(source) {
   });
 }
 
-function documentLibrary(initialCourse) {
+function documentLibrary(initialCourse, onChange) {
   return expandableResult('Файлы и ссылки', async () => {
     const [status, list] = await Promise.all([api('/api/hse/status'), api('/api/hse/documents')]);
     const upload = element('form', 'card student-form');
@@ -1095,6 +1163,7 @@ function documentLibrary(initialCourse) {
             await api('/api/hse/documents/' + encodeURIComponent(doc.id) + '/forget', { body: {} });
             documents.delete(doc.id);
             draw();
+            onChange?.(null, doc);
           } catch (error) {
             remove.disabled = false;
             row.append(element('p', 'student-message', error.message));
@@ -1117,6 +1186,7 @@ function documentLibrary(initialCourse) {
       documents.set(record.id, record);
       draw();
       url.value = file.value = name.value = '';
+      onChange?.(record);
       return 'Материал доступен в поиске. Страниц с текстом — ' + record.pages + '.';
     });
     return [upload, entries];
@@ -1296,9 +1366,15 @@ function showAssistant() {
 
 function showTutor({ topics, ai_enabled }) {
   heading('Подготовка');
+  const paths = element('div', 'studio-grade-tools');
+  paths.append(button('Подготовка к экзамену', () => studio.go('exams'), 'primary'),
+    button('Граф знаний', () => studio.go('graph')));
+  content.append(paths);
   const form = element('form', 'card student-form');
   const course = input(form, 'Предмет', 'subject');
   const topic = input(form, 'Тема', 'topic');
+  course.value = routeParams.course || '';
+  topic.value = routeParams.topic || '';
   course.required = topic.required = true;
   const response = element('div', 'student-answer');
   response.setAttribute('aria-live', 'polite');
@@ -1357,9 +1433,11 @@ async function render(focus = false) {
   request?.abort();
   const current = new AbortController();
   request = current;
+  studio.entered(tab);
+  content.classList.toggle('studio-content', !!screens[tab]);
   for (const control of tabs) control.setAttribute('aria-pressed', String(control.dataset.tab === tab));
   content.dataset.view = tab;
-  if (tab === 'grades' && subject) telegram?.BackButton?.show();
+  if (screens[tab] || (tab === 'grades' && subject)) telegram?.BackButton?.show();
   else telegram?.BackButton?.hide();
   content.replaceChildren();
   content.setAttribute('aria-busy', 'true');
@@ -1384,13 +1462,28 @@ async function render(focus = false) {
     }
     if (current !== request) return;
     content.replaceChildren();
-    if (tab === 'homework') showHomework(data);
+    if (screens[tab]) {
+      const root = element('section', 'studio-root');
+      const ctx = { ...studio, root, api, button, element, icon, params: routeParams,
+        signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate,
+        setDirty(value) { if (!current.signal.aborted) studio.setDirty(value); },
+        graphNeighbours, renderMarkup, addOfflineControls };
+      ctx.reviewAnswer = (...args) => reviewAnswer(ctx, ...args);
+      ctx.splitReader = (...args) => splitReader(ctx, ...args);
+      const loading = element('p', 'notice', 'Загрузка…');
+      content.append(loading, root);
+      await screens[tab](ctx);
+      loading.remove();
+      if (current !== request) return;
+      const title = root.querySelector('h1');
+      if (title) title.tabIndex = -1;
+    } else if (tab === 'homework') showHomework(data);
     else if (tab === 'today') showToday(data);
     else if (tab === 'inbox') showInbox(data);
     else if (tab === 'assistant') showAssistant();
     else if (tab === 'tutor') showTutor(data);
     else showGrades(data);
-    if (focus) {
+    if (focus && !content.contains(document.activeElement)) {
       content.querySelector('h1')?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     }
@@ -1406,6 +1499,8 @@ async function render(focus = false) {
         subject = section = null;
         render(true);
       });
+    } else if (screens[tab] && error.status) {
+      notice(error.message, 'Повторить', () => render());
     } else {
       notice('Локальный бот недоступен. Проверь, что бот и Cloudflare Tunnel запущены.', 'Повторить', () => render());
     }

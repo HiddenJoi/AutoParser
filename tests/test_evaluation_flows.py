@@ -1,0 +1,127 @@
+"""Regression checks for the local scoring pipeline. Only synthetic in-memory sources."""
+import io
+import json
+import sys
+import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout, redirect_stderr
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from autoparser.config import Sources
+from autoparser.store import Database
+from evals import compare, pad_audit, pad_check, run_pad
+
+ROOT = Path(__file__).resolve().parents[1]
+# The standalone evaluation commands also support being run by file name.
+with patch.object(sys, 'path', [str(ROOT / 'evals'), *sys.path]):
+    from evals import rescore, run
+
+
+class Evaluations(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.db = Database(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.set_group(91, '262-1')
+
+    def test_scoring_covers_source_precision_and_abstention(self):
+        question = ['Тема', 'Вопрос', ['предел'], r'example\.org']
+        payload = dict(status='answered', answer='Предел определён.', sources=[dict(url='https://example.org/1')],
+                       cost_usd=0, model_calls=0, cost_reserved=False)
+        good = pad_check.evaluate(question, payload)
+        unverified = pad_check.evaluate(question, payload, verified=False)
+        unclear = pad_check.evaluate(question, dict(payload, status='partial', retrieval_model='local'))
+        withheld = pad_check.evaluate(['Тема', 'Пусто', [], ''], dict(payload, status='insufficient', sources=[]))
+        summary = pad_check.stats([good, unverified, unclear, withheld])
+        self.assertEqual((summary['passed'], summary['unsupported'], summary['abstained']), (3, 1, 1))
+        self.assertEqual((summary['coverage_pct'], summary['including_partial_pct']), (25, 50))
+        self.assertEqual(summary['neural_search'], 1)
+        self.assertIsNone(pad_check.stats([withheld])['unsupported_pct'])
+        self.assertFalse(pad_check.check_private_snapshot(self.db, 91, 'Курсы', payload))
+
+    def test_file_citation_must_match_text_url_filename_and_page(self):
+        url = 'https://example.org/book'
+        doc = self.db.study.register(0, 'wiki', 'cpp', 'Архив', url)
+        self.db.study.index(doc, [('Лекция.pdf', 2, 'Порядок извлечения элементов'),
+                                  ('Задачи.pdf', 2, 'Другое предложение')])
+        ref = dict(url=url, document_id=doc, filename='Лекция.pdf', page=2)
+        def verify(text, **overrides):
+            return pad_check.check_file_pages(self.db, 91, dict(sources=[ref | overrides], answer=text))
+        reply = 'Архив · стр. 2\nПорядок извлечения…'
+        self.assertTrue(verify(reply))
+        self.assertTrue(verify('На стр. 2 сказано «извлечения элементов»'))
+        self.assertFalse(verify(reply, filename='Задачи.pdf'))
+        self.assertFalse(verify(reply, url=url + '2'))
+        self.assertFalse(verify(reply, page=1))
+        self.assertFalse(verify('Архив · стр. 2\nИной текст'))
+        self.assertFalse(verify(reply, document_id='unknown'))
+
+    async def test_empty_snapshot_reports_unavailable_sources_without_touching_profile(self):
+        report = await pad_audit.audit(self.db, Sources(), 91)
+        self.assertFalse(report['passed'])
+        self.assertTrue(report['profile_unchanged'])
+        self.assertTrue(report['unavailable_sources'])
+        self.assertEqual(self.db.user(91)['audience'], '262-1')
+        public = run_pad.aggregate_sources(self.db, 91)
+        self.assertFalse(public['lms_available'])
+        self.assertEqual(public['public_vectors'], 0)
+        run_pad.save(self.directory, 'counts.json', public)
+        self.assertEqual(json.loads((self.directory / 'counts.json').read_text(encoding='utf8')), public)
+
+    def test_calendar_requires_all_fields_on_same_line(self):
+        row = dict(date='2027-01-11', beginLesson='10:00', endLesson='11:20', discipline='Анализ',
+                   kindOfWork='Лекция', lecturer='Преподаватель', auditorium='221', building='Б')
+        line = '11.01.2027 10:00–11:20 Анализ Лекция Преподаватель 221 Б'
+        self.assertTrue(pad_audit.matches_lesson(line, row))
+        self.assertFalse(pad_audit.matches_lesson(line.replace(' 221', '\n221'), row))
+        self.assertTrue(pad_audit.matches_time(line, dict(deadline='2027-01-11', title='Анализ')))
+        self.assertFalse(pad_audit.matches_time(line, dict(deadline='2027-01-11T13:00', title='Анализ')))
+
+    async def test_synthetic_runner_has_no_model_spending_and_does_not_overwrite_results(self):
+        with patch.object(sys, 'path', [str(ROOT / 'evals'), *sys.path]), redirect_stdout(io.StringIO()):
+            for suite in ['smoke', 'holdout']:
+                args = Namespace(suite=suite, app_root=ROOT, provider='offline', output=self.directory / (suite + '.json'),
+                                 model='offline', detail_model='offline', max_usd=Decimal('1'), mode='normal',
+                                 limit=0 if suite == 'smoke' else 2, budget_ledger=None)
+                code = await run.run(args)
+                result = json.loads(args.output.read_text(encoding='utf8'))
+                self.assertEqual(code, 0)
+                self.assertFalse(result['accepted'])
+                self.assertEqual(result['complete'], suite == 'smoke')
+                self.assertEqual(result['total']['privacy_errors'], 0)
+                self.assertEqual(result['total']['model_calls'], 0)
+                self.assertEqual(result['budget_charged_usd'], 0)
+                with self.assertRaisesRegex(SystemExit, 'already exists'):
+                    await run.run(args)
+
+    def test_replay_preserves_denials_and_comparison_rejects_mismatched_corpora(self):
+        rows = [{'case': t.case, 'family': t.family, 'state': t.state, 'phrase': t.phrase,
+                 'answer': '', 'pass': False, 'status': 403 if t.denied else 200, 'privacy': True,
+                 'calls': 0, 'numeric': None, 'context_returned': False, 'choices': [], 'input_tokens': 0,
+                 'output_tokens': 0, 'estimated_usd': 0, 'ms': 1} for t in run.trials('main')]
+        self.assertEqual(len(rows), 120)
+        original = dict(rows=rows, complete=True, total=run.summarize(rows), provider='offline', models=['local'],
+                        academic_time='fixture', app_sha256='a', families={})
+        replay = rescore.rescore(original)
+        self.assertFalse(replay['accepted'])
+        self.assertEqual(replay['total']['denied_correct'], replay['total']['denied_trials'])
+        self.assertGreater(replay['total']['denied_trials'], 0)
+        for data in (dict(complete=False), dict(rows=rows[:-1]), dict(rows=[rows[1], *rows[1:]]),
+                     dict(rows=[dict(rows[0], family='other'), *rows[1:]])):
+            with self.assertRaises(ValueError):
+                rescore.rescore(original | data)
+        first, second = self.directory / 'a.json', self.directory / 'b.json'
+        run.write_report(first, replay)
+        with patch.object(sys, 'argv', ['compare.py', str(first), str(second)]), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            run.write_report(second, dict(replay, app_sha256='b'))
+            self.assertEqual(compare.main(), 0)
+            for changes in (dict(app_sha256='a'), dict(complete=False), dict(provider='stub'), dict(corpus_sha256='x')):
+                run.write_report(second, dict(replay, app_sha256='b') | changes)
+                with self.assertRaises(SystemExit):
+                    compare.main()

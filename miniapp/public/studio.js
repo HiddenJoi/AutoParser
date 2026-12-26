@@ -156,7 +156,7 @@ export function createStudio({ element: el, icon, button, api, navigate, authent
     if (kind === 'topic') go('graph', { topicId: id, ...extra });
     if (kind === 'exam') go('exams', { id, ...extra });
     if (kind === 'document' || kind === 'material') {
-      go('materials', { [kind + 'Id']: id, page: record.page, ...extra });
+      go('materials', { [kind + 'Id']: id, page: record.page, anchor: record.anchor, ...extra });
     }
   }
   function palette(focusInput = true) {
@@ -219,7 +219,9 @@ export function createStudio({ element: el, icon, button, api, navigate, authent
           }
           for (const row of data.resources) {
             const [type, symbol] = kinds[row.kind];
-            add(row.title, symbol, () => resource(row), type, row.excerpt || data.courses[row.course]);
+            const location = [row.filename, row.page && 'стр. ' + row.page].filter(Boolean).join(' · ');
+            add(row.title, symbol, () => resource(row), type,
+              [location, row.excerpt || data.courses[row.course]].filter(Boolean).join(' · '));
           }
           select(active);
           live.textContent = entries.length ? 'Найдено — ' + entries.length : 'Совпадений нет';

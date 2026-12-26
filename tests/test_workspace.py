@@ -136,6 +136,25 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         self.database.study.index(self.document, [('name', 1, 'Новая страница')])
         self.assertEqual((await self.request('?q=страница'))['resources'][0]['id'], self.document)
 
+    async def test_exact_search_passage_in_multipage_archive_after_reindex(self):
+        pages = [('Первая часть.pdf', n, 'Введение') for n in range(1, 16)]
+        pages += [('Вторая часть.pdf', 1, 'Основные определения'), ('Вторая часть.pdf', 1, 'Кватернионы')]
+        self.database.study.index(self.document, pages)
+        result, = (await self.request('?q=кватернионы'))['resources']
+        path = '/read/document/' + self.document + '?page=' + str(result['page']) + '&anchor=' + result['anchor']
+        selected = await self.request(path)
+        self.assertEqual(selected['offset'], 12)
+        self.assertEqual(selected['passages'][selected['match']]['text'], 'Кватернионы')
+        self.assertEqual(result['filename'], 'Вторая часть.pdf')
+        self.assertNotIn(result['filename'], path)
+        self.database.study.index(self.document, list(reversed(pages)))
+        moved = await self.request(path)
+        self.assertEqual(moved['passages'][moved['match']]['text'], 'Кватернионы')
+        self.database.study.index(self.document, pages[:-1])
+        await self.request(path, status=409)
+        self.database.set_group(OWNER, '263-2')
+        await self.request(path, status=404)
+
     async def test_review_only_finished_attempts_with_real_excerpts(self):
         def write(action, **data):
             return self.learning.change(dict(action=action, **data))
@@ -151,6 +170,10 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         self.assertEqual(review['answer'], 'Мой ответ')
         self.assertFalse(review['ai_enabled'])
         self.assertIn(self.document, repr(review['excerpts']))
+        citation = next(part for part in review['excerpts'] if part['kind'] == 'document')
+        opened = await self.request('/read/document/' + self.document + '?page=' + str(citation['page'])
+                                    + '&anchor=' + citation['anchor'])
+        self.assertEqual(opened['passages'][opened['match']]['text'], citation['text'])
         self.database.study.file_error(self.document, 'Закрыто', revoked=True)
         self.assertNotIn(self.document, repr(await self.request(check)))
 

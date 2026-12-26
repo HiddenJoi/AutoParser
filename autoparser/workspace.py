@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from aiohttp import web
 
+from .academic import item_id
 from .assistant_lookup import search_terms
 from .focus import Focus
 from .learning import COURSES, Learning, exam_dates, graph_resources
@@ -66,6 +67,12 @@ class Desk:
                 resources[tuple(ref)]['pinned'] = True
         return resources
 
+    def location(self, key, row):
+        # Archive members and even chunks of a long page may share a page number.
+        # A stable content reference survives re-indexing without exposing filenames in URLs.
+        return dict(filename=row['filename'], page=row['page'],
+                    anchor=item_id(self.owner, 'passage', key, row['filename'], row['page'], row['text']))
+
     def index(self, query=''):
         refs = self.resources()
         if not query:
@@ -87,7 +94,7 @@ class Desk:
             ref = 'document', row['id']
             if ref in refs and ref not in texts:
                 texts[ref] = row['text']
-                refs[ref]['page'] = row['page']
+                refs[ref].update(self.location(row['id'], row))
         result = []
         for ref, row in refs.items():
             name, body = _fold(row['title']), texts.get(ref, '')
@@ -106,7 +113,7 @@ class Desk:
         for row in self.rows('SELECT from_kind,from_id,kind,target_id FROM workspace_edges WHERE user_id=?'):
             yield tuple(row[:2]), tuple(row[2:])
 
-    def read(self, kind, key, *, offset=0, page=0):
+    def read(self, kind, key, *, offset=0, page=0, anchor=''):
         refs = self.resources()
         ref = kind, key
         if ref not in refs:
@@ -128,11 +135,18 @@ class Desk:
                                        'WHERE user_id=? AND id=?', key).fetchone()))
         elif kind == 'document':
             doc = self.database.study.document(self.owner, key)
-            if page:
-                first = self.db.execute('SELECT COUNT(*) FROM study_passage WHERE document=? AND rowid < '
-                                        '(SELECT MIN(rowid) FROM study_passage WHERE document=? AND page=?)',
-                                        (key, key, page)).fetchone()[0]
+            if page or anchor:
+                if anchor and not re.fullmatch('[a-f0-9]{32}', anchor):
+                    raise SourceError('Проверь ссылку на фрагмент.')
+                choices = self.db.execute('SELECT rowid,filename,page,text FROM study_passage '
+                                          'WHERE document=? AND coalesce(page,0)=? ORDER BY rowid', (key, page))
+                hit = next((row for row in choices if not anchor or self.location(key, row)['anchor'] == anchor), None)
+                if not hit:
+                    raise web.HTTPConflict(reason='Документ обновился. Повтори поиск, чтобы открыть нужный фрагмент.')
+                first = self.db.execute('SELECT COUNT(*) FROM study_passage WHERE document=? AND rowid < ?',
+                                        (key, hit['rowid'])).fetchone()[0]
                 offset = first // PAGE_SIZE * PAGE_SIZE
+                data['match'] = first % PAGE_SIZE
             rows = self.db.execute('SELECT page,filename,text FROM study_passage WHERE document=? '
                                    'ORDER BY rowid LIMIT ? OFFSET ?', (key, PAGE_SIZE + 1, offset)).fetchall()
             data.update(origin=doc['origin'], url=doc['url'], checked=doc['checked'], offset=offset,
@@ -274,7 +288,7 @@ class Desk:
             for row in self.database.study.search(self.owner, terms, group=self.audience, limit=24,
                                                   courses=() if course == 'other' else (course,)):
                 if ('document', row['id']) in refs:
-                    excerpts.append(dict(kind='document', id=row['id'], title=row['title'], page=row['page'],
+                    excerpts.append(dict(kind='document', id=row['id'], title=row['title'], **self.location(row['id'], row),
                                          text=excerpt(row['text'], terms, 1500)))
             for row in self.database.academic.materials(self.owner, terms):
                 ref = refs.get(('material', row['id']))
@@ -295,7 +309,8 @@ def add_workspace_routes(app, database, sources, owner_id, personal_owner_id, ai
 
     async def read(request):
         return web.json_response(desk.read(request.match_info['kind'], request.match_info['id'],
-                                           offset=_number(request, 'offset'), page=_number(request, 'page')))
+                                           offset=_number(request, 'offset'), page=_number(request, 'page'),
+                                           anchor=request.query.get('anchor', '')))
 
     async def changes(request):
         return web.json_response(desk.changes(sources, personal_owner_id, request.query.get('filter', 'all'),

@@ -110,7 +110,12 @@ async function run() {
     await page.keyboard.press('Control+k');
     await page.locator('.studio-search').fill('по Коши');
     await page.locator('.studio-result').filter({ hasText: 'Пределы и сходимость' }).waitFor();
-    await page.keyboard.press('Escape');
+    await page.locator('.studio-search').fill('кватернионы');
+    await page.locator('.studio-result').filter({ hasText: 'Вторая часть.pdf' }).click();
+    await current('materials');
+    assert.equal(await page.locator('.desk-passage.is-match').count(), 1);
+    assert.equal(await page.locator('.desk-passage.is-match .student-text').textContent(), 'Кватернионы');
+    await btn('Предыдущие страницы').waitFor();
     await nav('graph');
     await page.locator('.lr-ai').filter({ hasText: neural ? 'Тегов' : 'Ручные связи' }).waitFor({ timeout: 40000 });
     assert.equal(graphs[0].available, neural);

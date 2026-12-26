@@ -83,7 +83,11 @@ async function exercise(browser, url, live) {
       assert.equal(await page.locator('.lr-inspector [aria-label^="Скрыть тег"]').count(), 0);
       assert.match(await page.locator('.lr-ai').textContent(), /27 из 28/);
     }
-    await nav('materials');
+    await page.keyboard.press('Control+k');
+    await page.locator('.studio-search').fill('двух милиционерах');
+    await page.locator('.studio-result').filter({ hasText: 'Лекция 7.' }).click();
+    await loaded('materials');
+    assert.match(await page.locator('.desk-passage.is-match').textContent(), /Теорема о двух милиционерах/);
     await page.locator('.desk-directory summary').filter({ hasText: 'Файлы и ссылки' }).click();
     await page.locator('.desk-directory input[type=file]').setInputFiles({
       name: 'practice.md', mimeType: 'text/markdown', buffer: Buffer.from('Двоичные деревья поиска'),

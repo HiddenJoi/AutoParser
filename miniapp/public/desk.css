@@ -70,7 +70,11 @@
 .desk-reader h2 { font-size: 1.65rem; margin-bottom: .7rem; }
 .desk-reader > .desk-actions { margin-block: .85rem; }
 .desk-passage { margin-top: 1rem; border-top: 1px solid var(--border); padding-top: .8rem; }
-.desk-passage.is-match { border-top-color: var(--accent); }
+.desk-passage.is-match {
+  border-top-color: var(--accent); border-left: 2px solid var(--accent); padding: .85rem;
+  background: color-mix(in srgb, var(--selected) 40%, transparent);
+  scroll-margin-block: calc(var(--studio-top) + .75rem);
+}
 .desk-passage h3 { color: var(--accent); font-size: .87rem; margin: 0 0 .58rem; font-weight: 540; }
 .desk-passage .student-text { font-size: 1rem; line-height: 1.58; }
 .desk-markdown { overflow-wrap: anywhere; }

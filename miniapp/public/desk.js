@@ -326,6 +326,7 @@ function reader(ctx, host, article, data, { compact = false, resync = () => {} }
     const next = await read(ctx, article, { offset });
     if (signal.aborted || !panel.isConnected) return;
     article = next;
+    resync(article);
     draw();
     panel.scrollIntoView({ block: 'start' });
   };
@@ -339,13 +340,17 @@ function reader(ctx, host, article, data, { compact = false, resync = () => {} }
       text.append(markup);
       return;
     }
-    for (const passage of article.passages) {
+    for (const [i, passage] of article.passages.entries()) {
       const part = el('section', 'desk-passage');
-      if (article.page === passage.page || Number(ctx.params.page) === passage.page) part.classList.add('is-match');
+      if (article.match === i) part.classList.add('is-match');
       part.append(el('h3', '', [passage.filename, passage.page && 'Стр. ' + passage.page].filter(Boolean).join(' · ')),
         el('p', 'student-text', passage.text));
       text.append(part);
     }
+    const hit = text.querySelector('.is-match');
+    if (hit) requestAnimationFrame(() => {
+      if (hit.isConnected) hit.scrollIntoView({ block: 'center' });
+    });
     if (!article.passages.length) text.append(el('p', 'subject', 'Текст этой страницы недоступен.'));
     if (article.previous != null) pager.append(tool(ctx, 'Предыдущие страницы', '', () => change(article.previous)));
     if (article.next != null) pager.append(tool(ctx, 'Следующие страницы', '', () => change(article.next)));
@@ -428,13 +433,20 @@ async function library(ctx, notes) {
     else Object.assign(data.resources.find(r => same(r, slim)), slim);
     current = slim;
     rows = data.resources.filter(r => notes ? r.kind === 'note' : paperKinds.includes(r.kind));
-    ctx.remember(notes ? 'notes' : 'materials', { [row.kind + 'Id']: row.id }, row.title, notes ? 'note' : 'docs');
+    const target = { [row.kind + 'Id']: row.id };
+    if (row.match != null) Object.assign(target, { page: params.page, anchor: params.anchor });
+    else if (row.offset) target.offset = row.offset;
+    ctx.remember(notes ? 'notes' : 'materials', target, row.title, notes ? 'note' : 'docs');
     drawList();
   }
   search.addEventListener('input', drawList);
   drawList();
   if (id && !current) return;
-  const record = current ? await read(ctx, current, params.page ? { page: params.page } : {}) : {
+  const location = {};
+  if (params.page) location.page = params.page;
+  if (params.anchor) location.anchor = params.anchor;
+  if (params.offset) location.offset = params.offset;
+  const record = current ? await read(ctx, current, location) : {
     title: '', course: params.course || 'other', links: data.resources.filter(r => same(r, params.attach)),
   };
   if (signal.aborted) return;
@@ -524,7 +536,8 @@ export async function reviewAnswer(ctx, holder, roundId, ticketId) {
   const sources = el('select', 'desk-select');
   sources.setAttribute('aria-label', 'Лекция для сверки');
   for (const [i, source] of review.excerpts.entries()) {
-    sources.add(new Option(source.title + (source.page ? ' · стр. ' + source.page : ''), String(i)));
+    const file = source.filename !== source.title ? source.filename : '';
+    sources.add(new Option([source.title, file, source.page && 'стр. ' + source.page].filter(Boolean).join(' · '), String(i)));
   }
   const quote = el('blockquote');
   const result = el('div', 'student-answer');

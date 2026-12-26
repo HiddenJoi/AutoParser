@@ -155,14 +155,29 @@ export function workspaceDemo({ items, courses, state, day, today, graphSample }
     if (path === '/api/workspace') {
       const term = query.get('q')?.toLowerCase();
       const all = resources();
-      if (term) all.push(...state.exams.map(x => mini('exam', x)));
+      if (term) {
+        all.push(...state.exams.map(x => mini('exam', x)));
+        for (const row of all.filter(x => x.kind === 'document')) {
+          const passages = find(row.kind, row.id).passages;
+          const hit = passages.findIndex(p => p.text.toLowerCase().includes(term));
+          if (hit >= 0) Object.assign(row, { page: passages[hit].page, filename: passages[hit].filename,
+            anchor: 'demo-' + hit, excerpt: passages[hit].text.slice(0, 135) });
+        }
+      }
       return { courses: subjects,
         subjects: [...new Set(items.map(item => item.subject))].filter(name => term && name.toLowerCase().includes(term)),
         resources: all.filter(r => !term || [r.title, find(r.kind, r.id).body, find(r.kind, r.id).requirements,
           subjects[r.course], find(r.kind, r.id).passages?.map(p => p.text).join(' ')].join(' ').toLowerCase().includes(term)) };
     }
     if (path.endsWith('/focus')) return focus(body, query);
-    if (path.includes('/read/')) return read(...path.split('/').slice(-2).map(decodeURIComponent));
+    if (path.includes('/read/')) {
+      const record = read(...path.split('/').slice(-2).map(decodeURIComponent));
+      if (record.kind === 'document' && (query.has('anchor') || query.has('page'))) {
+        record.match = record.passages.findIndex((p, i) => query.has('anchor')
+          ? query.get('anchor') === 'demo-' + i : p.page === Number(query.get('page')));
+      }
+      return record;
+    }
     if (path.endsWith('/notes')) {
       const old = find('note', body.id);
       if (old && old.version !== body.version) fail('Заметка уже изменилась в другой вкладке.', 409);
@@ -200,7 +215,7 @@ export function workspaceDemo({ items, courses, state, day, today, graphSample }
       const response = round.answers.find(x => x.ticket_id === ticket);
       const exam = find('exam', round.exam_id);
       const excerpts = state.documents.filter(doc => doc.course === exam?.course).flatMap(doc =>
-        doc.passages.map(p => ({ ...p, kind: doc.kind, id: doc.id, title: doc.title })));
+        doc.passages.map((p, i) => ({ ...p, anchor: 'demo-' + i, kind: doc.kind, id: doc.id, title: doc.title })));
       return { ...response, ai_enabled: false, excerpts };
     }
     fail('Данные примера недоступны.');

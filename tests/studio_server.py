@@ -29,6 +29,9 @@ async def run():
         doc = db.study.register(0, 'wiki', 'calculus', 'Сходимость', 'https://example.test/limits', audiences='262')
         db.study.index(doc, [('notes.pdf', i, 'Предел последовательности. Определение по Коши. Глава ' + str(i))
                              for i in range(1, 16)])
+        archive = db.study.register(0, 'wiki', 'linear', 'Практикум', 'https://example.test/exercises', audiences='262')
+        db.study.index(archive, [('Первая часть.pdf', i, 'Введение') for i in range(1, 16)]
+                       + [('Вторая часть.pdf', 1, 'Базис'), ('Вторая часть.pdf', 1, 'Кватернионы')])
         private = db.study.register(0, 'wiki', 'calculus', 'Соседняя группа', 'example', audiences='264')
         db.study.index(private, [('hidden.pdf', 1, 'Невидимая запись')])
         db.academic.save_material(OWNER, 'Структуры данных', 'C++', 'Стек, очередь и дек', 2, None)

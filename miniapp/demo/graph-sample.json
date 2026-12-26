@@ -271,13 +271,13 @@
     {
       "from_kind": "document",
       "from_id": "doc-derivative",
-      "to_kind": "material",
-      "to_id": "mat-3",
+      "to_kind": "topic",
+      "to_id": "topic-derivative",
       "tags": [
-        "пределы"
+        "производные"
       ],
-      "score": 0.8635,
-      "key": "4ca2ad88fd406825b8d3770cbed51371"
+      "score": 0.8511,
+      "key": "94a0c40b0d4052f5e0a353a0abd5a361"
     },
     {
       "from_kind": "item",
@@ -287,7 +287,7 @@
       "tags": [
         "матрицы"
       ],
-      "score": 0.8792,
+      "score": 0.881,
       "key": "703a462172a60a1e9f4da6cac99c02d0"
     },
     {
@@ -298,8 +298,19 @@
       "tags": [
         "матрицы"
       ],
-      "score": 0.8687,
+      "score": 0.8701,
       "key": "aa00fae03ea992287d0dbc9b890cd657"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-graph",
+      "to_kind": "item",
+      "to_id": "5",
+      "tags": [
+        "кратчайшие пути"
+      ],
+      "score": 0.8408,
+      "key": "da706b4df10469f4b2ff6007d83fab93"
     },
     {
       "from_kind": "document",
@@ -314,25 +325,14 @@
     },
     {
       "from_kind": "document",
-      "from_id": "doc-limits",
+      "from_id": "doc-derivative",
       "to_kind": "material",
       "to_id": "mat-3",
       "tags": [
         "пределы"
       ],
-      "score": 0.8516,
-      "key": "a0b6d60aa3bcbbba923fd89185c7dc1f"
-    },
-    {
-      "from_kind": "document",
-      "from_id": "doc-derivative",
-      "to_kind": "topic",
-      "to_id": "topic-derivative",
-      "tags": [
-        "производные"
-      ],
-      "score": 0.8511,
-      "key": "94a0c40b0d4052f5e0a353a0abd5a361"
+      "score": 0.8635,
+      "key": "4ca2ad88fd406825b8d3770cbed51371"
     },
     {
       "from_kind": "item",
@@ -347,14 +347,14 @@
     },
     {
       "from_kind": "document",
-      "from_id": "doc-graph",
-      "to_kind": "item",
-      "to_id": "5",
+      "from_id": "doc-limits",
+      "to_kind": "material",
+      "to_id": "mat-3",
       "tags": [
-        "кратчайшие пути"
+        "пределы"
       ],
-      "score": 0.8408,
-      "key": "da706b4df10469f4b2ff6007d83fab93"
+      "score": 0.8516,
+      "key": "a0b6d60aa3bcbbba923fd89185c7dc1f"
     },
     {
       "from_kind": "document",
@@ -377,6 +377,17 @@
       ],
       "score": 0.8156,
       "key": "73bd40a0d75ed51c9e1a539ff648e679"
+    },
+    {
+      "from_kind": "item",
+      "from_id": "3",
+      "to_kind": "material",
+      "to_id": "mat-4",
+      "tags": [
+        "эссе"
+      ],
+      "score": 0.797,
+      "key": "fb74f2b5ba67ccd04c5037e24d16d78a"
     }
   ]
 }

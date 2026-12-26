@@ -69,6 +69,10 @@ NOISE = frozenset('''лекция лекции лекций семинар се�
 если всем можно этом время вариант
 все были так его наша после the and this that with for from lecture seminar homework assignment task
 lesson quiz exam test notes chapter exercises introduction exercise solution document week part'''.split())
+# These words are useful in phrases like "теорема Байеса", but by themselves
+# they say very little about the subject of two different lectures.
+GENERIC = frozenset('''закон законы теорема теоремы лемма метод методы правило правила
+theorem law laws lemma method methods rule rules'''.split())
 PRIVATE = re.compile(r'https?://\S+|\S+@\S+|(?:token|secret|password|ключ|пароль)\s*[:=]\s*\S+|\b\S{55,}\b', re.I)
 VECTOR_CONTAINER = re.compile(r'\b(?:итератор|iterator|stl\b|std::vector|push_back)', re.I)
 VECTOR_SPACE = re.compile(r'скалярн|базис|пространств|линейн|dot product|vector space', re.I)
@@ -107,8 +111,8 @@ def extended_labels(nodes, candidates):
     for node in nodes:
         title = PRIVATE.sub(' ', node.title)
         tokens = words(title)[:12]
-        phrases = {w for w in tokens if (len(w) >= 5 and not w.endswith(('ого', 'ах', 'ов', 'а')))
-                   or w.upper() in title}
+        phrases = {w for w in tokens if w not in GENERIC and
+                   ((len(w) >= 5 and not w.endswith(('ого', 'ах', 'ов', 'а'))) or w.upper() in title)}
         phrases.update(f'{a} {b}' for a, b in zip(tokens, tokens[1:]) if len(a) + len(b) <= 42)
         counts.update(sorted(phrases))
     for phrase, count in counts.most_common(96):
@@ -216,49 +220,70 @@ class Vectors:
         return result
 
 
+def _label_scores(nodes, candidates, topic_end, texts, titles, embed):
+    """Encode full records once. Use heading evidence for distinct user topics."""
+    import numpy as np
+
+    # A long body can dilute a precise, translated heading. Only compare short
+    # headings separately when a student has added concepts outside the seeds.
+    headings = {i: ' '.join(PRIVATE.sub(' ', node.title).split()) for i, node in enumerate(nodes)
+                if topic_end > len(SEEDS) and node.body and titles[i]}
+    vectors = embed([*candidates.values(), *SEEDS.keys(), *headings.values(), *texts])
+    width = len(candidates)
+    heading_start = width + len(SEEDS)
+    first = heading_start + len(headings)
+    base = (vectors[:len(SEEDS)].mean(axis=0) + vectors[width:heading_start].mean(axis=0)) / 2
+    # E5 has a high baseline cosine even between unrelated strings. Compare directions
+    # relative to the same set of anchors, including when there are only two nodes.
+    centered = vectors - base
+    centered /= np.maximum(np.linalg.norm(centered, axis=1, keepdims=True), 1e-8)
+    scores = centered[first:] @ centered[:width].T
+    short_scores = centered[first:] @ centered[width:heading_start].T
+    if headings:
+        by_title = centered[heading_start:first] @ centered[len(SEEDS):topic_end].T
+        for i, row in zip(headings, by_title, strict=True):
+            best = int(row.argmax())
+            j = len(SEEDS) + best
+            # Require support in the body and a clear winner among competing
+            # topics. Leave the original full-text score intact on a tie.
+            clear = len(row) == 1 or row[best] - np.partition(row, -2)[-2] >= .06
+            if clear and row[best] >= .45 and scores[i, j] >= .18:
+                scores[i, j] = max(scores[i, j], .7 * row[best] + .3 * scores[i, j])
+    return vectors[first:], centered[first:], scores, short_scores
+
+
 def suggestions(nodes, manual, embed):
+    if not nodes:
+        return [], []
     import numpy as np
 
     candidates = dict(SEEDS)
-    topics = {}
+    topics = defaultdict(list)
     for node in nodes:
-        if len(topics) >= 512:
-            break
         if node.kind == 'topic' and 2 <= len(node.title) <= 50 and words(node.title) and not PRIVATE.search(node.title):
             label = ' '.join(node.title.casefold().split())
-            topics[label] = node.id
-            candidates.setdefault(label, node.title)
-    if not nodes:
-        return [], []
+            if len(topics) < 512 or label in topics:
+                topics[label].append(node.id)
+                candidates.setdefault(label, node.title)
+    topic_end = len(candidates)
     extended_labels(nodes, candidates)
     labels = list(candidates)
+    names = [stems(label) for label in labels]
     column = {name: j for j, name in enumerate(labels)}
     texts = [n.text for n in nodes]
     terms = [stems(text) for text in texts]
     keywords = [{w for w in words(text) if len(w) >= 5} for text in texts]
     titles = [set(words(node.title)) for node in nodes]
-    vectors = embed([*candidates.values(), *SEEDS.keys(), *texts])
-    base = vectors[:len(SEEDS)].mean(axis=0)
-    # E5 has a high baseline cosine even between unrelated strings. Compare directions
-    # relative to the same set of anchors, including when there are only two nodes.
-    centered = vectors - base
-    centered /= np.maximum(np.linalg.norm(centered, axis=1, keepdims=True), 1e-8)
-    width = len(labels)
-    first = width + len(SEEDS)
-    scores = centered[first:] @ centered[:width].T
-    names = [stems(label) for label in labels]
-    short_scores = centered[first:] @ centered[width:first].T
-    for i, terms_here in enumerate(terms):
-        for j in range(len(SEEDS)):
-            if names[j] <= terms_here:
-                scores[i, j] = max(scores[i, j], short_scores[i, j])
-                scores[i, j] += .11
-    tags, assigned = [], []
+    vectors, content, scores, short_scores = _label_scores(nodes, candidates, topic_end, texts, titles, embed)
+    tags, assigned, anchors = [], [], {}
     for i, node in enumerate(nodes):
         chosen = []
         assigned.append(chosen)
         if not terms[i]:
             continue
+        for j in range(len(SEEDS)):
+            if names[j] <= terms[i]:
+                scores[i, j] = max(scores[i, j], short_scores[i, j]) + .11
         for j in np.argsort(-scores[i]):
             score, tag = scores[i, j], labels[j]
             if score < .24 or (chosen and score < scores[i].max() * .35):
@@ -270,15 +295,30 @@ def suggestions(nodes, manual, embed):
                 continue
             if tag == 'контейнеры STL' and VECTOR_SPACE.search(texts[i]) and not VECTOR_CONTAINER.search(texts[i]):
                 continue
-            if tag in topics and node.kind == 'topic' and topics[tag] == node.id and tag not in SEEDS:
-                continue
+            if j >= len(SEEDS):
+                # Do not label one named law or theorem as another. A phrase
+                # mined from recurring titles needs actual lexical evidence.
+                if node.kind == 'topic' or (j >= topic_end and not names[j] <= terms[i]):
+                    continue
+                if not names[j] <= terms[i] and score < (.65 if names[j] & terms[i] else .40):
+                    continue
             if any(names[j] <= stems(other) or stems(other) <= names[j] for other in chosen):
                 continue
             chosen.append(tag)
             tags.append(dict(kind=node.kind, id=node.id, tag=tag, key=key_for('tag', *node.ref, tag)))
             if len(chosen) == 3:
                 break
-    content = centered[first:]
+        if node.kind == 'topic' and len(chosen) < 3:
+            label = ' '.join(node.title.casefold().split())
+            if label not in SEEDS and topics.get(label) == [node.id]:
+                anchors[label] = i
+    # Filtering by a custom tag should show both the material and its topic.
+    # Avoid self-tags with no matching resource and ambiguous duplicate topics.
+    used = {entry['tag'] for entry in tags if entry['kind'] != 'topic'}
+    for label, i in anchors.items():
+        if label in used:
+            assigned[i].append(label)
+            tags.append(dict(kind='topic', id=nodes[i].id, tag=label, key=key_for('tag', *nodes[i].ref, label)))
     pairs = []
     # Keep a bounded set of nearest neighbours for each node. A large document
     # collection never allocates a full N×N similarity matrix.
@@ -292,11 +332,18 @@ def suggestions(nodes, manual, embed):
             rows = content[start:start+BLOCK] @ content.T
             for i, scores_here in enumerate(rows, start):
                 neighbours = np.argpartition(scores_here, -keep)[-keep:]
+                # Do not crowd out the actual topic when a class has many
+                # similarly worded assignments. At most three anchors per row.
+                for tag in assigned[i]:
+                    if tag in anchors and i != anchors[tag]:
+                        j = anchors[tag]
+                        yield min(i, j), max(i, j), float(scores_here[j])
                 for j in neighbours:
                     if j != i and scores_here[j] >= .055:
                         yield min(i, int(j)), max(i, int(j)), float(scores_here[j])
 
     seen = set()
+    generic_terms = stems(' '.join(GENERIC))
     for i, j, match in nearest():
         if (i, j) in seen:
             continue
@@ -305,23 +352,30 @@ def suggestions(nodes, manual, embed):
         if not terms[i] or not terms[j] or frozenset((a.ref, b.ref)) in manual:
             continue
         common = set(assigned[i]) & set(assigned[j])
-        overlap = terms[i] & terms[j]
-        shared = keywords[i] & keywords[j]
+        overlap = (terms[i] & terms[j]) - generic_terms
+        shared = (keywords[i] & keywords[j]) - GENERIC
+        anchored = bool(common) and 'topic' in (a.kind, b.kind)
+        if a.kind == b.kind == 'topic' and len(overlap) < 2 and not common and match < .65:
+            continue
         # A shared, high-confidence concept can bridge languages when words differ.
         if common:
             # Compare confidence in the same tag. The strongest unrelated tags on
             # the two nodes should never amplify a weak shared secondary label.
             strength = max(min(scores[i, column[t]], scores[j, column[t]]) for t in common)
-            if (match < .12 and strength < .4) or (match < .23 and not overlap and strength < .39):
+            if match < .12 and strength < .4 and not (anchored and overlap):
+                continue
+            if match < .23 and not overlap and strength < .39:
+                continue
+            if all(column[t] >= topic_end for t in common) and len(overlap) < 2 and match < .45:
                 continue
         elif a.course != b.course and len(shared) < 2 and not shared & (titles[i] | titles[j]):
             # A common format (e.g. two quizzes) or a short stem like определ- in
             # "определитель"/"определение" alone is weak evidence across courses.
             # One coincident word in the bodies is insufficient without a title match.
             continue
-        elif match < (.37 if overlap else .55):
+        elif match < (.37 if len(overlap) > 1 else .48 if overlap else .55):
             continue
-        rank = match + .11 * bool(common) + .03 * (a.course == b.course != 'other')
+        rank = match + .11 * bool(common) + .15 * anchored + .03 * (a.course == b.course != 'other')
         pairs.append((rank, i, j, common))
     edges, degree = [], defaultdict(int)
     for _, i, j, common in sorted(pairs, reverse=True):
@@ -331,7 +385,7 @@ def suggestions(nodes, manual, embed):
         degree[a] += 1
         degree[b] += 1
         edges.append(dict(from_kind=a[0], from_id=a[1], to_kind=b[0], to_id=b[1],
-                          tags=sorted(common)[:2], score=round(min(1., float(vectors[first+i] @ vectors[first+j])), 4),
+                          tags=sorted(common)[:2], score=round(min(1., float(vectors[i] @ vectors[j])), 4),
                           key=key_for('edge', *a, *b)))
     if isinstance(embed, Vectors):
         embed.progress = 1

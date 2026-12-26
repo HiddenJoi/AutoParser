@@ -157,6 +157,44 @@ class GraphRoutes(IsolatedAsyncioTestCase):
 
 
 class Tagging(TestCase):
+    @skipUnless(semantic.configured() and importlib.util.find_spec('onnxruntime'), 'optional local E5 model')
+    def test_custom_topics_match_translated_headings_without_merging_similar_names(self):
+        nodes = [
+            Node('topic', 'ohm', 'Закон Ома', '', 'other'),
+            Node('topic', 'hooke', 'Закон Гука', '', 'other'),
+            Node('topic', 'bayes', 'Теорема Байеса', '', 'other'),
+            Node('topic', 'triangle', 'Теорема Пифагора', '', 'other'),
+            Node('document', 'circuit', 'Ohm’s law',
+                 'Electric current, voltage and resistance in electric circuits. I = U/R.', 'other'),
+            Node('note', 'geometry', 'Pythagorean theorem',
+                 'A right triangle with sides a,b and hypotenuse c satisfies a²+b²=c².', 'other'),
+            Node('item', 'misc', 'Lecture 3', 'Homework assignment', 'other'),
+            Node('document', 'inference', "Bayes' theorem",
+                 'Conditioning on evidence, priors and Bayesian inference.', 'other'),
+        ]
+        embed = Vectors()
+        tags, edges = suggestions(nodes, set(), embed)
+        pairs = {'закон ома': ('circuit', 'ohm'), 'теорема пифагора': ('geometry', 'triangle'),
+                 'теорема байеса': ('inference', 'bayes')}
+        self.assertEqual({(t['id'], t['tag']) for t in tags},
+                         {(node_id, tag) for tag, ids in pairs.items() for node_id in ids})
+        targets = set(pairs.values())
+        self.assertEqual({(e['from_id'], e['to_id']) for e in edges}, targets)
+        manual = {frozenset((nodes[0].ref, nodes[4].ref))}
+        with patch.object(semantic.local_encoder(), 'encode', side_effect=AssertionError('unexpected inference')):
+            tags_again, rest = suggestions(nodes, manual, embed)
+            alone, _ = suggestions(nodes[:4], set(), embed)
+        # A repeated heading introduces new candidate phrases. Even with one
+        # neighbour per node it must not crowd out the matching user topic.
+        duplicate = Node('document', 'copy', nodes[4].title, nodes[4].body, 'other')
+        with patch.object(graph_ai, 'NEIGHBOURS', 1):
+            _, crowded = suggestions([*nodes, duplicate], set(), embed)
+        self.assertEqual(tags, tags_again)
+        self.assertEqual({(e['from_id'], e['to_id']) for e in rest}, targets - {('circuit', 'ohm')})
+        self.assertTrue({('circuit', 'ohm'), ('copy', 'ohm')} <=
+                        {(e['from_id'], e['to_id']) for e in crowded})
+        self.assertEqual(alone, [])
+
     def test_strip_noise(self):
         self.assertEqual(graph_ai.words('Домашняя работа № 4'), [])
         self.assertEqual(Node('note', '1', 'Лекция', 'https://private.example/a?p=secret user@example.com', '').text,

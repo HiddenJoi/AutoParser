@@ -113,6 +113,27 @@ async function exercise(browser, url, live) {
     await page.locator('.lr-ai').filter({ hasText: 'Тегов' }).waitFor({ timeout: 30000 });
     assert.equal(await label('Поиск по графу').inputValue(), 'пределы');
     assert(await page.locator('.lr-result').count() >= 3);
+    if (live) {
+      await label('Поиск по графу').fill('');
+      await button('Добавить тему').click();
+      await label('Название темы').fill('Закон Ома');
+      await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click();
+      await page.locator('.lr-inspector h2').filter({ hasText: 'Закон Ома' }).waitFor();
+      await nav('notes');
+      await button('Новая заметка').click();
+      await label('Название заметки').fill('Ohm’s law');
+      await label('Текст заметки').fill('Electric current, voltage and resistance in electric circuits. I = U/R.');
+      await page.keyboard.press('Control+s');
+      await page.locator('.desk-keywords').getByRole('button', { name: '#закон ома', exact: true })
+        .click({ timeout: 30000 });
+      await loaded('graph');
+      await page.locator('.lr-ai').filter({ hasText: 'Тегов' }).waitFor({ timeout: 30000 });
+      assert.equal(await label('Тег ИИ').inputValue(), 'закон ома');
+      assert.equal(await page.locator('.lr-result').count(), 2);
+      assert.equal(await page.locator('.lr-edge.lr-inferred').count(), 1);
+      await page.locator('.lr-result').filter({ hasText: 'Закон Ома' }).click();
+      await page.locator('.lr-inspector').getByText('Ohm’s law', { exact: true }).waitFor();
+    }
     await page.keyboard.press('Alt+1');
     await loaded('schedule');
     await page.locator('#studio-rail [data-view="settings"]').click();

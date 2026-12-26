@@ -192,8 +192,44 @@ async function run() {
     assert.equal(writes.length, 2);
     assert.deepEqual(writes[1], writes[0]);
     assert.match(writes[0].request_id, /^[\da-f-]{36}$/);
+
+    // The same calendar date must drive both views, including across New Year in Moscow.
+    await page.clock.setFixedTime(new Date('2026-12-30T22:30:00Z'));
+    const dated = [
+      { ...item, title: 'Стек', deadline: '2026-12-31', bucket: 'today' },
+      { ...item, id: 'b', title: 'Очередь', deadline: '2026-12-31T21:15:00Z' },
+      { ...item, id: 'c', title: 'Графы', subject: 'Дискретная математика', deadline: '2027-01-01' },
+      { ...item, id: 'd', title: 'Сдано', deadline: '2027-01-01', bucket: 'done' },
+    ];
+    await page.route('**/api/agenda', route => route.fulfill({ json: { items: dated, changes: [], group: '262-1' } }));
+    await page.setViewportSize({ width: 1366, height: 800 });
+    await page.reload();
+    const weekly = page.locator('.chart-day[data-day="2027-01-01"]');
+    assert.equal(await weekly.locator('.week-count').textContent(), '2');
+    assert.equal(await page.locator('.chart-day[aria-current]').getAttribute('data-day'), '2026-12-31');
+    await button('Следующий месяц').click();
+    const dateCell = page.locator('.calendar-days [data-day="2027-01-01"]');
+    await dateCell.click();
+    assert.equal(await weekly.getAttribute('aria-pressed'), 'true');
+    const visible = page.locator('.agenda-card:visible h2');
+    assert.deepEqual(await visible.allTextContents(), ['Очередь', 'Графы']);
+    await page.locator('.subject-choices button').filter({ hasText: 'C++' }).click();
+    assert.deepEqual(await visible.allTextContents(), ['Очередь']);
+    await page.locator('[data-key="today"]').click();
+    assert.equal(await visible.count(), 0);
+    await button('Сбросить статус').click();
+    await weekly.click();
+    assert.equal(await dateCell.getAttribute('aria-pressed'), 'false');
+    assert.deepEqual(await visible.allTextContents(), ['Стек', 'Очередь', 'Сдано']);
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.locator('.subject-choices:not([open])').waitFor();
+    await button('Календарь на месяц').click();
+    await dateCell.click();
+    assert.deepEqual(await visible.allTextContents(), ['Очередь']);
+    await button('Сбросить дату').click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
-    console.log('Passed: deadlines, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry and late replies.');
+    console.log('Passed: deadlines, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry, late replies, calendar and agenda filters.');
   } finally {
     await browser.close();
   }

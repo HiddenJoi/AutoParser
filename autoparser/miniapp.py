@@ -17,6 +17,7 @@ from .views import (
 )
 
 MENU_LABEL = 'Открыть Mini App'
+STATIC_PATHS = ('/', '/index.html', '/app.js', '/style.css', '/config.js', '/SourceSans3.woff2', '/SourceSans3-LICENSE.txt')
 
 
 def miniapp_origin(url: str) -> str:
@@ -59,10 +60,10 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
 
     @web.middleware
     async def protect(request: web.Request, handler) -> web.StreamResponse:
-        if static and request.method == 'GET' and request.path in ('/', '/index.html', '/app.js', '/style.css', '/config.js'):
+        if static and request.method == 'GET' and request.path in STATIC_PATHS:
             response = await handler(request)
             response.headers['Content-Security-Policy'] = ("default-src 'none'; script-src 'self' https://telegram.org; "
-                                                          "style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+                                                          "style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'")
             response.headers['X-Content-Type-Options'] = 'nosniff'
             response.headers['Referrer-Policy'] = 'no-referrer'
             response.headers['Cache-Control'] = 'no-store'
@@ -179,7 +180,7 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
             name = request.path.lstrip('/') or 'index.html'
             return web.FileResponse(static / name)
 
-        for path in ('/', '/index.html', '/app.js', '/style.css', '/config.js'):
+        for path in STATIC_PATHS:
             app.router.add_get(path, assets, allow_head=False)
     return app
 

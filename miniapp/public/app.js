@@ -42,6 +42,16 @@ function button(label, action, className = '') {
   return node;
 }
 
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
+}
+
 function applyTheme(theme) {
   const selected = ['violet', 'graphite', 'light'].includes(theme) ? theme : 'violet';
   document.documentElement.dataset.theme = selected;
@@ -67,8 +77,13 @@ function heading(title, group) {
   const name = element('h1', '', title);
   name.tabIndex = -1;
   row.append(name);
-  if (group) row.append(element('p', 'group', `Группа ${group}`));
+  if (group) {
+    const badge = element('p', 'group', `Группа ${group}`);
+    badge.prepend(icon('users'));
+    row.append(badge);
+  }
   content.append(row);
+  return row;
 }
 
 function notice(text, actionLabel, action) {
@@ -476,6 +491,53 @@ function dueDay(item) {
   return moscowDate.format(new Date(item.deadline));
 }
 
+function monthCalendar(counts, start, choose) {
+  const panel = element('section', 'calendar');
+  panel.id = 'month-calendar';
+  panel.setAttribute('aria-label', 'Календарь заданий');
+  const controls = element('div', 'calendar-heading');
+  const month = element('h2');
+  month.setAttribute('aria-live', 'polite');
+  const cells = element('div', 'calendar-days');
+  const cursor = new Date(start);
+  cursor.setUTCDate(1);
+  const title = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+  function navigate(label, offset) {
+    const control = button('', () => {
+      cursor.setUTCMonth(cursor.getUTCMonth() + offset);
+      draw();
+    });
+    control.setAttribute('aria-label', label);
+    control.append(icon('down'));
+    return control;
+  }
+  function draw() {
+    month.textContent = title.format(cursor).replace(/\sг\.$/, '');
+    cells.replaceChildren();
+    for (const name of ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']) cells.append(element('span', '', name));
+    const date = new Date(cursor);
+    const offset = (cursor.getUTCDay() + 6) % 7;
+    while (date.getUTCMonth() === cursor.getUTCMonth()) {
+      const key = date.toISOString().slice(0, 10);
+      const count = counts.get(key) || 0;
+      const control = button(String(date.getUTCDate()), () => choose(key));
+      control.dataset.day = key;
+      control.disabled = !count;
+      if (date.getUTCDate() === 1) control.style.gridColumnStart = String(1 + offset);
+      if (date.getTime() === start.getTime()) control.setAttribute('aria-current', 'date');
+      control.setAttribute('aria-pressed', String(panel.dataset.selected === key));
+      control.setAttribute('aria-label', `${calendarDay.format(date)}, открытых заданий — ${count}`);
+      cells.append(control);
+      date.setUTCDate(date.getUTCDate() + 1);
+    }
+  }
+  controls.append(month, navigate('Предыдущий месяц', -1), navigate('Следующий месяц', 1));
+  panel.append(controls, cells);
+  draw();
+  return panel;
+}
+
 function weekChart(items, selectDay) {
   const counts = new Map();
   for (const item of items) {
@@ -495,18 +557,35 @@ function weekChart(items, selectDay) {
   caption.append(element('h2', '', 'Дедлайны на неделю'), element('span', 'chart-range',
     `${calendarDay.format(start)} — ${calendarDay.format(days[6].date)} · МСК`));
   const bars = element('div', 'week-bars');
-  const reset = button('Показать все задания', () => choose(null), 'chart-reset');
+  const reset = button('Сбросить дату', () => choose(null), 'chart-reset');
   reset.hidden = true;
+  const calendar = monthCalendar(counts, start, choose);
+  const toggle = button('', () => {
+    toggle.setAttribute('aria-expanded', String(calendar.classList.toggle('expanded')));
+  }, 'calendar-toggle');
+  toggle.append(icon('today'));
+  toggle.setAttribute('aria-controls', calendar.id);
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-label', 'Календарь на месяц');
+  caption.append(toggle);
   let selected = null;
   function choose(key) {
     selected = selected === key ? null : key;
-    for (const control of bars.children) control.setAttribute('aria-pressed', String(control.dataset.day === selected));
+    calendar.dataset.selected = selected || '';
+    for (const control of [...bars.children, ...calendar.querySelectorAll('[data-day]')]) {
+      control.setAttribute('aria-pressed', String(control.dataset.day === selected));
+    }
+    if (!selected && document.activeElement === reset) {
+      const fallback = toggle.offsetWidth ? toggle : calendar.querySelector(':enabled');
+      (bars.querySelector(':enabled') || fallback).focus();
+    }
     reset.hidden = !selected;
     selectDay(selected);
   }
   for (const { key, date, count } of days) {
     const control = button('', () => choose(key), 'chart-day');
     control.dataset.day = key;
+    if (date.getTime() === start.getTime()) control.setAttribute('aria-current', 'date');
     control.disabled = count === 0;
     control.setAttribute('aria-pressed', 'false');
     const dayText = calendarDay.format(date);
@@ -514,24 +593,108 @@ function weekChart(items, selectDay) {
     const track = element('span', 'week-track');
     const fill = element('span', 'week-fill');
     fill.style.height = `${100 * count / peak}%`;
+    fill.append(element('span', 'week-count', String(count)));
     track.append(fill);
-    control.append(element('span', 'week-count', String(count)), track, element('span', 'weekday', weekday.format(date)),
+    control.append(track, element('span', 'weekday', weekday.format(date)),
       element('span', 'day-number', String(date.getUTCDate())));
     bars.append(control);
   }
   figure.append(caption, bars, reset);
-  return figure;
+  return { figure, calendar };
+}
+
+function todayActions() {
+  const actions = element('section', 'today-actions');
+  actions.append(element('h2', '', 'Быстрые действия'));
+  for (const [label, symbol, action] of [
+    ['Есть 40 минут', 'bolt', () => openTab('assistant', null, 'Что можно сделать за 40 минут?')],
+    ['План на неделю', 'today', showPlan],
+    ['Начать подготовку', 'cap', () => openTab('tutor')],
+  ]) {
+    const control = button(label, action, 'jelly quick-action');
+    control.prepend(icon(symbol));
+    control.append(icon('arrow'));
+    actions.append(control);
+  }
+  return actions;
+}
+
+function taskHeader(item) {
+  const row = element('div', 'task-head');
+  const symbol = ['cpp', 'python', 'algorithms', 'software'].includes(item.course) ? 'code' :
+    ['calculus', 'discrete', 'linear', 'algebra'].includes(item.course) ? 'function' : 'book';
+  const tile = element('span', 'subject-icon ' + symbol);
+  tile.append(icon(symbol));
+  const description = element('div', 'task-details');
+  description.append(element('p', 'subject', item.subject), element('h2', '', item.title));
+  const deadline = element('p', 'deadline', item.deadline_label);
+  deadline.prepend(icon('clock'));
+  row.append(tile, description, deadline);
+  return row;
+}
+
+function subjectChoices(items, onSelect) {
+  const panel = element('details', 'subject-choices student-group');
+  const desktop = window.matchMedia('(min-width: 1000px)');
+  panel.open = desktop.matches;
+  desktop.addEventListener('change', event => { panel.open = event.matches; }, { signal: request.signal });
+  panel.append(element('summary', '', 'Предметы'));
+  const counts = new Map();
+  for (const { subject } of items) counts.set(subject, (counts.get(subject) || 0) + 1);
+  const all = button('Все предметы', () => select(all, null));
+  all.prepend(icon('book'));
+  all.append(element('span', '', items.length));
+  all.setAttribute('aria-pressed', 'true');
+  panel.append(all);
+  function select(control, name) {
+    panel.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
+    control.setAttribute('aria-pressed', 'true');
+    onSelect(name);
+  }
+  for (const [name, count] of counts) {
+    const choice = button(name, () => {
+      if (choice.getAttribute('aria-pressed') === 'true') select(all, null);
+      else select(choice, name);
+    });
+    choice.prepend(icon('folder'));
+    choice.append(element('span', '', count));
+    choice.setAttribute('aria-pressed', 'false');
+    panel.append(choice);
+  }
+  return panel;
 }
 
 function showToday({ group, items, changes }) {
-  heading('Сегодня', group);
-  const actions = element('div', 'student-actions today-actions');
-  actions.append(button('Добавить задание', () => openTab('inbox'), 'primary'),
-    button('Есть 40 минут', () => openTab('assistant', null, 'Что можно сделать за 40 минут?')),
-    button('План на неделю', () => showPlan()), button('Начать подготовку', () => openTab('tutor')));
+  const row = heading('Сегодня', group);
+  row.classList.add('today-heading');
+  const date = new Intl.DateTimeFormat('ru-RU', {
+    weekday: 'long', month: 'long', day: 'numeric', timeZone: 'Europe/Moscow',
+  });
+  const add = button('Добавить задание', () => openTab('inbox'), 'primary jelly');
+  add.prepend(icon('plus'));
+  row.querySelector('h1').after(element('p', 'today-date', date.format(new Date())));
+  row.append(add);
+  const dashboard = element('div', 'dashboard');
+  const sidebar = element('aside', 'sidebar');
+  const tools = element('aside', 'tools');
+  const overview = element('section', 'overview');
+  const agenda = element('div', 'agenda');
   const groups = element('div', 'agenda-groups');
   let day = null;
   let bucket = null;
+  let selectedSubject = null;
+  const { figure, calendar } = weekChart(items, selected => {
+    day = selected;
+    filterTasks();
+  });
+  overview.append(row, figure);
+  if (items.length) sidebar.append(subjectChoices(items, selected => {
+    selectedSubject = selected;
+    filterTasks();
+  }));
+  tools.append(calendar, todayActions());
+  dashboard.append(overview, sidebar, tools, agenda);
+  content.append(dashboard);
   const counts = new Map(Object.keys(agendaBuckets).map(key => [key, 0]));
   for (const item of items) counts.set(item.bucket, (counts.get(item.bucket) ?? 0) + 1);
   const rows = Object.entries(agendaBuckets).flatMap(([key, label]) => {
@@ -547,24 +710,23 @@ function showToday({ group, items, changes }) {
     for (const block of groups.children) {
       const cards = block.querySelectorAll('.agenda-card');
       for (const card of cards) {
-        card.hidden = Boolean((day && card.dataset.day !== day) || (bucket && block.dataset.bucket !== bucket));
+        card.hidden = Boolean((day && card.dataset.day !== day) || (bucket && block.dataset.bucket !== bucket) ||
+          (selectedSubject && card.dataset.subject !== selectedSubject));
       }
       const visible = block.querySelectorAll('.agenda-card:not([hidden])').length;
       matching += visible;
       block.hidden = !visible;
       block.querySelector('summary').textContent = `${block.dataset.label} · ${visible}`;
-      if ((day || bucket) && visible) block.open = true;
+      if ((day || bucket || selectedSubject) && visible) block.open = true;
     }
-    filterStatus.hidden = !day && !bucket;
-    filterStatus.textContent = matching ? `Заданий по фильтру: ${matching}` : 'По выбранным фильтрам заданий нет.';
+    filterStatus.hidden = !day && !bucket && !selectedSubject;
+    const filters = [selectedSubject, day && displayDate(day), agendaBuckets[bucket]].filter(Boolean).join(' · ');
+    filterStatus.textContent = filters + (matching ? ` · Заданий по фильтру: ${matching}` : ' · Заданий нет');
   }
-  if (items.length) content.append(weekChart(items, selected => {
-    day = selected;
-    filterTasks();
-  }));
-  content.append(actions);
   if (rows.length) {
     const chart = chartCard('Статусы заданий');
+    chart.classList.add('status-chart');
+    chart.querySelector('h2').prepend(icon('pie'));
     const reset = button('Сбросить статус', () => selectBucket(null), 'chart-status-reset');
     reset.hidden = true;
     const bars = chartBars(rows, items.length, key => selectBucket(bucket === key ? null : key));
@@ -578,10 +740,13 @@ function showToday({ group, items, changes }) {
       filterTasks();
     }
     chart.append(bars, reset);
-    content.append(chart, filterStatus);
+    sidebar.append(chart);
+    agenda.append(filterStatus);
   }
   const settings = element('details', 'student-group');
-  settings.append(element('summary', '', 'Сводка и напоминания'));
+  const summary = element('summary', '', 'Сводка и напоминания');
+  summary.prepend(icon('bell'));
+  settings.append(summary);
   settings.addEventListener('toggle', async () => {
     if (!settings.open || settings.querySelector('form')) return;
     const form = element('form', 'card student-form');
@@ -603,7 +768,8 @@ function showToday({ group, items, changes }) {
       form.replaceWith(element('p', 'student-message', error.message));
     }
   });
-  if (!items.length) notice('Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.');
+  if (!items.length) agenda.append(element('p', 'notice',
+    'Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.'));
   for (const [key, label] of Object.entries(agendaBuckets)) {
     const tasks = items.filter((item) => item.bucket === key);
     if (!tasks.length) continue;
@@ -616,8 +782,8 @@ function showToday({ group, items, changes }) {
     for (const item of tasks) {
       const card = element('li', 'card agenda-card');
       card.dataset.day = dueDay(item) || '';
-      card.append(element('p', 'subject', item.subject), element('h2', '', item.title),
-        element('p', 'deadline', item.deadline_label));
+      card.dataset.subject = item.subject;
+      card.append(taskHeader(item));
       if (item.last_success) card.append(element('p', 'subject',
         `${item.update_failed ? 'Сбой обновления. Последние данные' : 'Проверено'} · ${moscowTime.format(new Date(item.last_success))}`));
       if (item.deadline_conflict) {
@@ -642,8 +808,7 @@ function showToday({ group, items, changes }) {
       } else if (item.source_conflict) card.append(element('p', 'student-message', 'Источник обновился после твоего уточнения.'));
       if (item.requirements) card.append(element('p', 'student-text', item.requirements));
       const link = sourceLink(item.url, item.title);
-      if (link) card.append(link);
-      const controls = element('div', 'student-actions');
+      const controls = element('div', 'student-actions task-actions');
       const status = element('p', 'student-message');
       status.setAttribute('role', 'status');
       controls.append(button(item.completed_at ? 'Открыть снова' : 'Выполнено', async (event) => {
@@ -658,14 +823,19 @@ function showToday({ group, items, changes }) {
         }
       }), button('Уточнить', () => openTab('inbox', item)),
       button('Почему такой срок?', () => openTab('assistant', item, 'Почему у задания такой срок?')));
+      controls.children[0].prepend(icon('done'));
+      controls.children[1].prepend(icon('edit'));
+      controls.children[2].prepend(icon('chat'));
+      if (link) controls.append(link);
       card.append(controls, status);
       list.append(card);
     }
     block.append(list);
     groups.append(block);
   }
-  content.append(groups, settings);
-  if (changes.length) content.append(element('h2', '', 'Последние изменения'), changeList(changes));
+  tools.append(settings);
+  agenda.append(groups);
+  if (changes.length) agenda.append(element('h2', '', 'Последние изменения'), changeList(changes));
 }
 
 function showPlan() {
@@ -1068,6 +1238,7 @@ async function render(focus = false) {
   const current = new AbortController();
   request = current;
   for (const control of tabs) control.setAttribute('aria-pressed', String(control.dataset.tab === tab));
+  content.dataset.view = tab;
   if (tab === 'grades' && subject) telegram?.BackButton?.show();
   else telegram?.BackButton?.hide();
   content.replaceChildren();
@@ -1099,7 +1270,10 @@ async function render(focus = false) {
     else if (tab === 'assistant') showAssistant();
     else if (tab === 'tutor') showTutor(data);
     else showGrades(data);
-    if (focus) content.querySelector('h1')?.focus();
+    if (focus) {
+      content.querySelector('h1')?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
   } catch (error) {
     if (current !== request) return;
     content.replaceChildren();

@@ -6,7 +6,7 @@ import { mountGraph, mountExams } from './learning.js';
 import { mountChanges } from './changes.js';
 import { graphNeighbours, mountMaterials, mountNotes, reviewAnswer, splitReader } from './desk.js';
 import { mountFocus } from './focus.js';
-import { renderMarkup } from './markup.js';
+import { renderMarkup, renderMathText } from './markup.js';
 import { addOfflineControls } from './offline.js';
 
 const telegram = window.Telegram?.WebApp;
@@ -506,9 +506,9 @@ function changeList(changes) {
     } else if (change.field === 'grade') {
       line.append(element('p', 'deadline', change.previous ? `${change.previous} → ${change.current}` : change.current));
     } else if (change.field === 'requirements' || change.field === 'title') {
-      line.append(element('p', 'student-text', change.current));
+      line.append(renderMathText(element('p', 'student-text'), change.current));
     }
-    if (change.evidence) line.append(element('blockquote', 'student-text', change.evidence));
+    if (change.evidence) line.append(renderMathText(element('blockquote', 'student-text'), change.evidence));
     line.append(element('p', 'subject', moscowTime.format(new Date(change.observed_at))));
     const link = sourceLink(change.url, change.title);
     if (link) line.append(link);
@@ -852,7 +852,7 @@ function showToday({ group, items, changes, active }) {
           }));
         }
       } else if (item.source_conflict) card.append(element('p', 'student-message', 'Источник обновился после твоего уточнения.'));
-      if (item.requirements) card.append(element('p', 'student-text', item.requirements));
+      if (item.requirements) card.append(renderMathText(element('p', 'student-text'), item.requirements));
       const link = sourceLink(item.url, item.title);
       const controls = element('div', 'student-actions task-actions');
       const status = element('p', 'student-message');
@@ -1024,7 +1024,7 @@ function showInbox({ items, ai_enabled, spend }) {
   for (const item of items) {
     const review = element('form', 'card student-form');
     review.append(element('h2', '', item.target_id ? 'Предложено уточнение' : 'Предложено задание'),
-      element('blockquote', 'student-text', item.evidence));
+      renderMathText(element('blockquote', 'student-text'), item.evidence));
     const source = sourceLink(item.fields.url, item.fields.title || 'Объявление');
     if (source) review.append(source);
     const edits = {};
@@ -1076,15 +1076,25 @@ function addPdfPreview(form, text) {
 
 function renderAnswer(container, result) {
   const body = element('div', 'answer-markdown');
-  if (result.answer_html) body.innerHTML = result.answer_html;
-  else {
+  // Markdown can consume LaTeX escapes and underscores. The API returns raw
+  // text and either a plain paragraph with line breaks or a Markdown result.
+  // Rebuild rich answers from the original text with the same safe renderer
+  // as the reader. A plain answer must not turn into Markdown links.
+  if (result.answer && result.answer_html && !/^<p>(?:[^<]|<br>)*<\/p>$/.test(result.answer_html)) {
+    renderMarkup(body, result.answer);
+  } else {
+    let text = result.answer;
+    if (!text && result.answer_html) {
+      // Older responses may contain only HTML. Keep their text, never insert
+      // the parsed nodes into the document.
+      const source = document.createElement('template');
+      source.innerHTML = result.answer_html;
+      for (const tag of source.content.querySelectorAll('script,style')) tag.remove();
+      for (const tag of source.content.querySelectorAll('p,br,li,tr')) tag.after('\n');
+      text = source.content.textContent.trimEnd();
+    }
     body.classList.add('student-text');
-    body.textContent = result.answer;
-  }
-  for (const table of body.querySelectorAll('table')) {
-    const scroll = element('div', 'answer-table');
-    table.before(scroll);
-    scroll.append(table);
+    renderMathText(body, text);
   }
   container.replaceChildren(body);
 }
@@ -1110,7 +1120,7 @@ function materialResult(source) {
   return expandableResult('Открыть материал «' + source.title + '»', async () => {
     const item = await api('/api/materials/' + encodeURIComponent(source.material_id));
     const meta = item.subject + (item.page ? ' · стр. ' + item.page : '');
-    const nodes = [element('p', 'subject', meta), element('p', 'student-text', item.body)];
+    const nodes = [element('p', 'subject', meta), renderMathText(element('p', 'student-text'), item.body)];
     const link = sourceLink(item.url, 'Источник');
     if (link) nodes.push(link);
     return nodes;
@@ -1131,8 +1141,16 @@ function documentLibrary(initialCourse, onChange) {
     if (initialCourse && status.catalog[initialCourse]) select.value = initialCourse;
     label.append(select);
     upload.append(label);
-    const url = input(upload, 'Ссылка на файл или папку Dropbox', 'share', 'url');
+    const url = input(upload, 'Ссылка на файл или папку', 'share', 'url');
     url.placeholder = 'Dropbox, Google Drive, Яндекс Диск, ВШЭ';
+    const folderChoice = element('label', 'student-field', 'Файл из Google Drive');
+    const folderFiles = element('select');
+    folderChoice.append(folderFiles);
+    const clearFolder = () => {
+      folderChoice.remove();
+      folderFiles.replaceChildren();
+    };
+    url.addEventListener('input', clearFolder);
     const file = input(upload, 'Или файл с устройства до 16 МБ', 'document', 'file');
     file.accept = '.pdf,.txt,.md,.csv,.tsv,.tex,.docx,.pptx,.xlsx,.zip,.ipynb,.py,.cpp,.h';
     const name = input(upload, 'Название для ссылки, необязательно', 'label');
@@ -1179,13 +1197,26 @@ function documentLibrary(initialCourse, onChange) {
       const entry = file.files[0];
       if (Boolean(entry) === Boolean(url.value.trim())) throw new Error('Выбери один файл или укажи одну ссылку.');
       if (entry && entry.size > 16 * 1024 * 1024) throw new Error('Файл больше 16 МБ.');
+      if (!entry && !folderFiles.options.length && /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(url.value.trim())) {
+        const folder = url.value.trim();
+        const listing = await api('/api/hse/drive/preview', { body: { url: folder } });
+        if (url.value.trim() !== folder) return 'Ссылка изменилась. Открой новую папку.';
+        for (const doc of listing.files) folderFiles.add(new Option(doc.title, doc.url));
+        if (!folderFiles.options.length) return 'В папке нет доступных файлов.';
+        url.closest('label').after(folderChoice);
+        folderFiles.focus();
+        return (listing.partial ? 'Список неполный. ' : '') + 'Выбери файл из папки и нажми «Добавить в поиск».';
+      }
+      const selectedTitle = folderFiles.selectedOptions[0]?.textContent || '';
       const record = entry
         ? await api('/api/hse/upload?' + new URLSearchParams({ course: select.value, filename: entry.name }),
           { body: entry, binary: true })
-        : await api('/api/hse/documents', { body: { course: select.value, url: url.value.trim(), title: name.value.trim() } });
+        : await api('/api/hse/documents', { body: { course: select.value, url: folderFiles.value || url.value.trim(),
+          title: name.value.trim() || selectedTitle } });
       documents.set(record.id, record);
       draw();
       url.value = file.value = name.value = '';
+      clearFolder();
       onChange?.(record);
       return 'Материал доступен в поиске. Страниц с текстом — ' + record.pages + '.';
     });
@@ -1206,11 +1237,20 @@ function studyStatus() {
     lines.push('Wiki · проверено курсов — ' + status.wiki.filter(s => !s.stale).length);
     if (status.local_model) lines.push('Поиск по смыслу · локально на CPU');
     for (const source of status.documents) {
-      lines.push((source.origin === 'wiki' ? 'Файлы Wiki' : 'Личные файлы') + ' · ' + source.indexed +
+      const label = {wiki: 'Файлы Wiki', 'wiki-drive': 'Папки Google Drive', user: 'Личные файлы'}[source.origin];
+      lines.push((label || 'Файлы') + ' · ' + source.indexed +
         ' из ' + source.total + ' · страниц ' + source.pages);
     }
     return [element('p', 'subject student-text', lines.join('\n')), documentLibrary()];
   });
+}
+
+function renderPassage(node, passage) {
+  if (/\.(?:cpp|h|py|csv|tsv)$/i.test(passage.filename || passage.title || '')) {
+    node.textContent = passage.text;
+    return node;
+  }
+  return renderMathText(node, passage.text);
 }
 
 function assistantAnswer(result) {
@@ -1218,10 +1258,20 @@ function assistantAnswer(result) {
   renderAnswer(response, result);
   for (const source of result.sources || []) {
     if (source.document_id && source.page) {
-      response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + source.title.split(' · ')[1], async () => {
-        const data = await api('/api/hse/documents/' + encodeURIComponent(source.document_id) + '?page=' + source.page);
+      const title = source.title?.split(' · ')[1] || source.filename || source.title || 'Документ';
+      response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + title, async () => {
+        const query = new URLSearchParams({ page: source.page });
+        if (source.filename) query.set('filename', source.filename);
+        if (source.group) query.set('group', source.group);
+        const data = await api('/api/hse/documents/' + encodeURIComponent(source.document_id) + '?' + query);
         const names = new Set(data.passages.map(row => row.filename));
-        return data.passages.map(row => element('p', 'student-text', (names.size > 1 ? row.filename + '\n' : '') + row.text));
+        const parts = data.passages.map(row => {
+          const part = renderPassage(element('p', 'student-text'), row);
+          if (names.size > 1 && row.filename) part.prepend(row.filename + '\n');
+          return part;
+        });
+        if (data.partial) parts.push(element('p', 'muted', 'Показано начало страницы. Полный текст смотри в оригинале.'));
+        return parts;
       }));
     }
     if (source.material_id) {
@@ -1303,7 +1353,7 @@ function showAssistant() {
     sendChatTurn(turn);
   };
   for (const turn of turns) {
-    log.append(element('p', 'chat-question student-text', turn.body.question));
+    log.append(renderMathText(element('p', 'chat-question student-text'), turn.body.question));
     if (turn.result) {
       const response = assistantAnswer(turn.result);
       const choices = turn === last && chat.id && turn.result.choices;
@@ -1420,7 +1470,7 @@ function showTutor({ topics, ai_enabled }) {
     card.append(expandableResult('Журнал попыток', async () => {
       const query = new URLSearchParams({ subject: entry.subject, topic: entry.topic });
       const { attempts } = await api('/api/tutor/attempts?' + query);
-      return attempts.map(attempt => element('p', 'student-text', [
+      return attempts.map(attempt => renderMathText(element('p', 'student-text'), [
         displayDate(attempt.tried_at), attempt.result === 'ready' ? 'Освоено' : 'Нужна практика',
         attempt.mistake, 'Повторить ' + displayDate(attempt.review_on),
       ].filter(Boolean).join(' · ')));
@@ -1467,7 +1517,7 @@ async function render(focus = false) {
       const ctx = { ...studio, root, api, button, element, icon, params: routeParams,
         signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate,
         setDirty(value) { if (!current.signal.aborted) studio.setDirty(value); },
-        graphNeighbours, renderMarkup, addOfflineControls };
+        graphNeighbours, renderMarkup, renderMathText, renderPassage, addOfflineControls };
       ctx.reviewAnswer = (...args) => reviewAnswer(ctx, ...args);
       ctx.splitReader = (...args) => splitReader(ctx, ...args);
       const loading = element('p', 'notice', 'Загрузка…');

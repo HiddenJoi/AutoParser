@@ -87,10 +87,7 @@
 .desk-markdown pre, .desk-markdown code { background: var(--toolbar); border-radius: 3px; }
 .desk-markdown code { padding: .08em .25em; font-size: .92em; }
 .desk-markdown pre { white-space: pre-wrap; padding: .75rem; }
-.desk-markdown :is(.md-display, .md-table) { display: block; max-width: 100%; overflow-x: auto; margin-block: .8rem; }
-.desk-markdown .md-inline { font-size: 1.07rem; }
-.desk-markdown .md-display { font-size: 1.18rem; padding-bottom: .34rem; }
-.desk-markdown .md-invalid { color: var(--warning); }
+.desk-markdown .md-table { display: block; max-width: 100%; overflow-x: auto; margin-block: .8rem; }
 .desk-markdown .md-unresolved { color: var(--muted); }
 .desk-markdown table { border-collapse: collapse; }
 .desk-markdown :is(th,td) { border: 1px solid var(--border); padding: .32rem .62rem; }

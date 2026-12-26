@@ -85,6 +85,12 @@ function tick(nodes, links, held, aspect, settings, heat) {
     const weight = p.near.size ? gravity : gravity * 1.22;
     p.vx -= p.x * weight / aspect;
     p.vy -= p.y * weight * aspect;
+    const step = settings.steps?.get(p.key);
+    if (step) {
+      const along = (step.n - (settings.steps.size + 1) / 2) * settings.distance * 1.6;
+      p.vx += .28 * ((aspect >= 1 ? along : 0) - p.x);
+      p.vy += .28 * ((aspect >= 1 ? 0 : along) - p.y);
+    }
   }
   for (const { a, b } of links) {
     const dx = a.x - b.x, dy = a.y - b.y;
@@ -186,13 +192,14 @@ export function graphScene(host, ctx, ui, callbacks) {
     p.sx = width / 2 + (p.x - cx) * scale;
     p.sy = height / 2 + (p.y - cy) * scale;
     const radius = 4.3 + Math.min(Math.sqrt(p.near.size) * 2.45, 10.5);
-    p.radius = radius * settings.size / 100 * clamp(Math.sqrt(scale), .24, 2.3);
+    p.step = settings.steps?.get(p.key);
+    p.radius = p.step ? clamp(16 * Math.sqrt(scale), 11, 25) : radius * settings.size / 100 * clamp(Math.sqrt(scale), .24, 2.3);
   }
   function nodeColor(p) {
     if (p.data.kind === 'tag') return colors.ready;
     if (settings.colors === 'course') return courses.get(p.data.course) || colors.node;
     if (settings.colors === 'level' && colors[p.data.mastery]) return colors[p.data.mastery];
-    if (settings.colors !== 'mono' && p.data.kind === 'topic') return colors.accent;
+    if (settings.colors !== 'mono' && ['topic', 'digest'].includes(p.data.kind)) return colors.accent;
     return p.near.size ? colors.node : colors.isolated;
   }
   function circle(p, radius, color) {
@@ -205,14 +212,16 @@ export function graphScene(host, ctx, ui, callbacks) {
     const { a, b } = edge;
     if (Math.max(a.sx, b.sx) < 0 || Math.min(a.sx, b.sx) > width ||
         Math.max(a.sy, b.sy) < 0 || Math.min(a.sy, b.sy) > height) return;
-    pen.lineWidth = settings.thickness / 100 * (emphasis ? 1.6 : 1);
+    const path = settings.steps && edge.directed;
+    if (path) emphasis = true;
+    pen.lineWidth = path ? 2.8 : settings.thickness / 100 * (emphasis ? 1.6 : 1);
     pen.strokeStyle = emphasis ? colors.accent : edge.ai ? colors.ai : colors.edge;
-    if (edge.ai && emphasis) pen.setLineDash([4, 4]);
+    if (edge.ai && (emphasis || settings.steps)) pen.setLineDash([4, 4]);
     pen.beginPath();
     pen.moveTo(a.sx, a.sy);
     pen.lineTo(b.sx, b.sy);
     pen.stroke();
-    if (edge.ai && emphasis) pen.setLineDash([]);
+    if (edge.ai && (emphasis || settings.steps)) pen.setLineDash([]);
     if (edge.directed && settings.arrows) {
       const angle = Math.atan2(b.sy - a.sy, b.sx - a.sx);
       const dx = Math.cos(angle), dy = Math.sin(angle);
@@ -258,6 +267,7 @@ export function graphScene(host, ctx, ui, callbacks) {
     const limit = Math.round(Math.min(290, width * .45, (width < 560 ? 112 : 248) * clamp(scale ** .3, .85, 2)));
     const threshold = settings.fade / 150;
     const priority = focus ? [focus, ...focus.near] : [];
+    if (settings.steps) priority.push(...visible.filter(node => node.step));
     const first = new Set(priority);
     for (const p of [...priority, ...visible]) {
       const highlighted = p === focus;
@@ -291,7 +301,7 @@ export function graphScene(host, ctx, ui, callbacks) {
         occupy(...rect, true);
         labels.push({ p, rect });
         pen.globalAlpha = alpha * (focus && !close ? .22 : 1);
-        pen.fillStyle = highlighted ? colors.accent : close ? colors.text : colors.caption;
+        pen.fillStyle = p.step ? p.step.complete ? colors.ready : colors.accent : highlighted ? colors.accent : close ? colors.text : colors.caption;
         pen.strokeText(p.label, x, y);
         pen.fillText(p.label, x, y);
         break;
@@ -334,7 +344,20 @@ export function graphScene(host, ctx, ui, callbacks) {
         circle(p, p.radius + 6, colors.accent);
         pen.globalAlpha = 1;
       }
-      circle(p, p.radius, p === focus ? colors.accent : nodeColor(p));
+      if (p.step) {
+        const color = p.step.complete ? colors.ready : colors.accent;
+        pen.globalAlpha = 1;
+        if (p.step.active) {
+          circle(p, p.radius + 5, color);
+          circle(p, p.radius + 3, colors.bg);
+        }
+        circle(p, p.radius, color);
+        pen.font = '720 ' + Math.round(p.radius * (p.step.n >= 100 ? .75 : 1.12)) + 'px "Source Sans 3", sans-serif';
+        pen.textAlign = 'center';
+        pen.textBaseline = 'middle';
+        pen.fillStyle = colors.bg;
+        pen.fillText(p.step.complete ? '✓' : p.step.n, p.sx, p.sy + 1);
+      } else circle(p, p.radius, p === focus ? colors.accent : nodeColor(p));
       pen.globalAlpha = 1;
     }
     captions(visible, focus);
@@ -511,6 +534,21 @@ export function graphScene(host, ctx, ui, callbacks) {
       anchor = local ? lookup.get(active) : undefined;
       if (anchor) nodes.unshift(...nodes.splice(nodes.indexOf(anchor), 1));
       seed(nodes);
+      if (settings.steps) {
+        for (const p of nodes) {
+          const step = settings.steps.get(p.key);
+          if (!step) continue;
+          p.x = (step.n - (settings.steps.size + 1) / 2) * settings.distance * 1.6;
+          p.y = 0;
+          const refs = [...p.near].filter(row => !settings.steps.has(row.key));
+          const angle = p.x < 0 ? Math.PI : 0;
+          refs.forEach((ref, i) => {
+            const arc = angle + (i - (refs.length - 1) / 2) * tau / (refs.length + 1.4);
+            ref.x = p.x + 120 * Math.cos(arc);
+            ref.y = p.y + 120 * Math.sin(arc);
+          });
+        }
+      }
       canvas.dataset.nodes = String(nodes.length);
       canvas.dataset.edges = String(links.length);
       canvas.dataset.inferred = String(links.filter(edge => edge.ai).length);

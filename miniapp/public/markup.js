@@ -1,3 +1,68 @@
+// One bounded tokenizer for Markdown and for unformatted excerpts. Keep the
+// delimiters so that a broken expression can always be shown verbatim.
+function mathAt(source, start = 0) {
+  const pair = source.slice(start, start + 2);
+  const close = pair === '\\(' ? '\\)' : pair === '\\[' ? '\\]' :
+    pair === '$$' ? '$$' : source[start] === '$' ? '$' : '';
+  if (!close) return;
+  const from = start + close.length;
+  for (let i = from; i < source.length && i <= from + 2048; i++) {
+    if (close === '$' && (source[i] === '\n' || source[i] === '\r')) return;
+    if (source.startsWith(close, i)) {
+      const text = source.slice(from, i);
+      if (!text.trim()) return;
+      // Do not turn the text between two amounts such as "$5 and $10" into math.
+      if (close === '$' && (/^\s|\s$/.test(text) || /\d/.test(source[i + 1] || ''))) return;
+      return { type: 'studyMath', raw: source.slice(start, i + close.length), text,
+        display: close === '$$' || close === '\\]' };
+    }
+    if (source[i] === '\\') i++;
+  }
+}
+
+function appendMath(parent, token) {
+  const formula = document.createElement('span');
+  formula.className = token.display ? 'md-display' : 'md-inline';
+  try {
+    window.katex.render(token.text, formula, { displayMode: token.display, output: 'mathml',
+      throwOnError: true, trust: false, strict: 'error', maxSize: 10, maxExpand: 300 });
+  } catch {
+    formula.textContent = token.raw;
+    formula.classList.add('md-invalid');
+  }
+  parent.append(formula);
+}
+
+// This path accepts plain text only. Never interpret HTML or Markdown links
+// from an indexed document, a flashcard, or a student's question.
+export function renderMathText(node, text) {
+  const source = String(text ?? '');
+  const fragment = document.createDocumentFragment();
+  const markers = /\x60+|~{3,}|\\|\${1,2}/g;
+  let from = 0, count = 0, marker;
+  while (count < 512 && (marker = markers.exec(source))) {
+    const opening = marker[0];
+    if (opening[0] === '\x60' || opening[0] === '~') {
+      const end = source.indexOf(opening, markers.lastIndex);
+      if (end !== -1) markers.lastIndex = end + opening.length;
+      else if (opening.length >= 3) break;
+      continue;
+    }
+    const token = mathAt(source, marker.index);
+    if (!token) {
+      if (opening === '\\') markers.lastIndex++;
+      continue;
+    }
+    fragment.append(source.slice(from, marker.index));
+    appendMath(fragment, token);
+    count++;
+    markers.lastIndex = from = marker.index + token.raw.length;
+  }
+  fragment.append(source.slice(from));
+  node.replaceChildren(fragment);
+  return node;
+}
+
 // Read tokens from Marked. Never inject HTML produced by Markdown or by a note.
 let parser;
 function lexer() {
@@ -7,11 +72,7 @@ function lexer() {
     {
       name: 'studyMath', level: 'inline',
       start(src) { return src.search(/\$|\\\(|\\\[/); },
-      tokenizer(src) {
-        const match = /^(?:\$\$([\s\S]{1,2048}?)\$\$|\$([^\n$]{1,2048}?)\$|\\\(([\s\S]{1,2048}?)\\\)|\\\[([\s\S]{1,2048}?)\\\])/.exec(src);
-        if (match) return { type: 'studyMath', raw: match[0], text: match.slice(1).find(Boolean),
-          display: !!(match[1] || match[4]) };
-      },
+      tokenizer(src) { return mathAt(src); },
     },
     {
       name: 'studyLink', level: 'inline',
@@ -26,6 +87,7 @@ function lexer() {
 }
 
 export function renderMarkup(container, text, lookup) {
+  let formulaCount = 0;
   function write(parent, tag, content) {
     const target = document.createElement(tag);
     if (content) target.textContent = content;
@@ -52,12 +114,8 @@ export function renderMarkup(container, text, lookup) {
         continue;
       }
       if (type === 'studyMath') {
-        const formula = write(parent, 'span');
-        formula.className = token.display ? 'md-display' : 'md-inline';
-        try {
-          window.katex.render(token.text, formula, { displayMode: token.display, output: 'mathml',
-            throwOnError: true, trust: false, strict: 'error', maxSize: 10, maxExpand: 300 });
-        } catch { formula.textContent = token.raw; formula.classList.add('md-invalid'); }
+        if (++formulaCount <= 512) appendMath(parent, token);
+        else parent.append(token.raw);
         continue;
       }
       if (type === 'list') {
@@ -104,5 +162,5 @@ export function renderMarkup(container, text, lookup) {
   container.classList.add('desk-markdown');
   container.replaceChildren();
   try { draw(container, lexer().lexer(text)); }
-  catch { container.textContent = text; }
+  catch { renderMathText(container, text); }
 }

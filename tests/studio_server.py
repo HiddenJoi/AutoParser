@@ -24,7 +24,7 @@ async def run():
         with db.connection:
             db.academic.apply(OWNER, 'limits', dict(title='Предел последовательности',
                 subject='Calculus 1', deadline=now_moscow().date().isoformat(),
-                requirements='Доказать сходимость по определению предела.'), '')
+                requirements=r'Доказать сходимость $a_n = \frac{1}{n}$ по определению предела.'), '')
             db.academic.apply(OWNER, 'cpp', dict(title='Стек и очередь', subject='C++', duration=40), '')
         doc = db.study.register(0, 'wiki', 'calculus', 'Сходимость', 'https://example.test/limits', audiences='262')
         db.study.index(doc, [('notes.pdf', i, 'Предел последовательности. Определение по Коши. Глава ' + str(i))
@@ -35,6 +35,8 @@ async def run():
         private = db.study.register(0, 'wiki', 'calculus', 'Соседняя группа', 'example', audiences='264')
         db.study.index(private, [('hidden.pdf', 1, 'Невидимая запись')])
         db.academic.save_material(OWNER, 'Структуры данных', 'C++', 'Стек, очередь и дек', 2, None)
+        db.academic.save_material(OWNER, 'Критерий обратимости', 'Линейная алгебра',
+                                  r'Матрица $A$ обратима, если $\det A \ne 0$.', 12, None)
         lab = Learning(db, OWNER)
         lab.change(dict(action='topic', title='Пределы', course='calculus', mastery='practice'))
         exam = lab.change(dict(action='exam', course='calculus', title='Итоговый экзамен', deadline='2030-01-02'))['id']

@@ -54,7 +54,7 @@ export async function mountFocus(ctx) {
   const timer = el('section', 'focus-timer');
   const task = el('div', 'focus-body');
   task.append(el('h3', '', 'Условие'));
-  if (item.requirements) task.append(el('p', 'student-text', item.requirements));
+  if (item.requirements) task.append(ctx.renderMathText(el('p', 'student-text'), item.requirements));
   else task.append(el('p', 'subject', 'Отдельного условия нет. Его можно добавить в карточку.'));
   const actions = el('div', 'desk-actions');
   const source = ctx.sourceLink(item.url, item.title);

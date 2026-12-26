@@ -123,7 +123,11 @@ async function updateLibrary(session, entries, id, pages, signal) {
   return { ...session, entries, catalog: next };
 }
 
-async function prepareReader(signal) {
+function containsMath(pages) {
+  return pages.some(page => /\$|\\\(|\\\[/.test(page.text));
+}
+
+async function prepareReader(signal, math) {
   const registration = await navigator.serviceWorker.register('./offline-sw.js', { scope: './offline', updateViaCache: 'none' });
   const worker = registration.installing || registration.waiting || registration.active;
   if (!worker) throw new Error(UNSUPPORTED);
@@ -144,7 +148,7 @@ async function prepareReader(signal) {
       if (worker.state !== 'activated') return;
       worker.removeEventListener('statechange', activate);
       channel.port1.onmessage = event => finish(event.data?.ready);
-      worker.postMessage({ type: 'prepare-reader' }, [channel.port2]);
+      worker.postMessage({ type: 'prepare-reader', math }, [channel.port2]);
     }
     signal.addEventListener('abort', cancel, { once: true });
     worker.addEventListener('statechange', activate);
@@ -301,7 +305,7 @@ async function saveDialog(ctx, material) {
       const copy = await collect(material, ctx.api, signal, progress);
       signal.throwIfAborted();
       progress('Готовлю страницу без сети…');
-      await prepareReader(signal);
+      await prepareReader(signal, containsMath(copy.pages));
       signal.throwIfAborted();
       const ref = JSON.stringify([material.kind, material.id]);
       const id = session.entries.find(entry => entry.ref === ref)?.id || crypto.randomUUID();
@@ -456,6 +460,18 @@ async function mountReader(root) {
       if (ticket !== revision) return;
       const pages = await decrypt(session.key, entry.id, record);
       if (ticket !== revision) return;
+      let renderMathText;
+      if (containsMath(pages)) {
+        try {
+          // Old copies may only have the text reader cached. Do not fetch
+          // extra scripts at unlock time if the local cache is incomplete.
+          if (await caches.match('./markup.js') && await caches.match('./katex.min.js')) {
+            await import('./katex.min.js');
+            ({ renderMathText } = await import('./markup.js'));
+          }
+        } catch { /* The original plain text remains readable. */ }
+        if (ticket !== revision) return;
+      }
       const article = node('article', 'of-article');
       const select = node('select');
       select.setAttribute('aria-label', 'Перейти к странице');
@@ -467,7 +483,7 @@ async function mountReader(root) {
           section.append(node('h2', '', caption));
           select.add(new Option(caption, String(index)));
         }
-        section.append(node('p', '', page.text));
+        section.append(renderMathText ? renderMathText(node('p'), page.text) : node('p', '', page.text));
         article.append(section);
       }
       if (pages.length > 1 && actions.contains(remove)) actions.prepend(select);

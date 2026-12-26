@@ -382,11 +382,16 @@ main:not([data-view='today']) > .notice { width: 100%; margin-top: 1rem; }
 .response-cost { margin: .7rem 0 0; font-size: .76rem; font-variant-numeric: tabular-nums; }
 .question-examples { margin: 0 0 .8rem; }
 .student-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-inline, .md-display { max-width: 100%; white-space: normal; font-size: 1.07em; }
+.md-inline { display: inline-block; vertical-align: middle; overflow-x: auto; }
+.md-display { display: block; overflow-x: auto; font-size: 1.18em; margin-block: .7rem; padding-block: .2rem; }
+.md-display math { width: max-content; min-width: 100%; }
+.md-invalid { color: var(--warning); white-space: pre-wrap; overflow-wrap: anywhere; }
 .student-message { color: var(--muted); margin: 0; white-space: pre-line; }
 .student-message:empty { display: none; }
 .chat-log { display: grid; gap: .65rem; margin-top: .8rem; }
 .chat-log:empty { display: none; }
-.chat-question { justify-self: end; max-width: 90%; margin: 0; padding: .55rem .85rem;
+.chat-question { justify-self: end; min-width: 0; max-width: 90%; margin: 0; padding: .55rem .85rem;
   border-radius: 4px; background: var(--surface-active); }
 .chat-log > button { justify-self: start; }
 .student-answer .source-link { margin: .3rem .3rem 0 0; }
@@ -394,10 +399,11 @@ main:not([data-view='today']) > .notice { width: 100%; margin-top: 1rem; }
 .answer-markdown > :first-child { margin-top: 0; }
 .answer-markdown > :last-child { margin-bottom: 0; }
 .answer-markdown p, .answer-markdown ul, .answer-markdown ol { margin: .55rem 0; }
+.answer-markdown.desk-markdown :is(p, li) { white-space: pre-line; }
 .answer-markdown ul, .answer-markdown ol { padding-inline-start: 1.4rem; }
 .answer-markdown blockquote { margin: .75rem 0; padding-left: .8rem; border-left: 2px solid var(--accent); }
 .answer-markdown a { color: var(--accent); }
-.answer-table, .answer-markdown pre { overflow-x: auto; max-width: 100%; }
+.answer-markdown pre { overflow-x: auto; max-width: 100%; }
 .answer-markdown pre { background: var(--surface-active); padding: .8rem; }
 .answer-markdown table { border-collapse: collapse; }
 .answer-markdown td, .answer-markdown th { border: 1px solid var(--border); padding: .4rem .6rem; text-align: left; }

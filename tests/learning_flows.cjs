@@ -221,7 +221,7 @@ async function graphInteraction(browser) {
   const count = async () => Number(await canvas.getAttribute('data-nodes'));
   const paint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const mount = async () => {
-    await page.evaluate(() => window.mount('graph'));
+    await page.evaluate(() => window.mount('graph', { extended: true }));
     await page.getByText(/E5 small/).waitFor();
     await paint();
   };
@@ -296,7 +296,7 @@ async function run() {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'horizontal overflow');
     };
-    await page.evaluate(() => { window.modelWaiting = true; return window.mount('graph'); });
+    await page.evaluate(() => { window.modelWaiting = true; return window.mount('graph', { extended: true }); });
     await page.getByText('Локальная модель ищет связи…').waitFor();
     const canvas = page.locator('.lr-map canvas');
     assert.ok(Number(await canvas.getAttribute('data-nodes')) > 5);
@@ -439,7 +439,7 @@ async function run() {
     await page.evaluate(() => {
       window.state.topics.length = 0;
       window.modelMissing = false;
-      return window.mount('graph');
+      return window.mount('graph', { extended: true });
     });
     await click('Настройки графа');
     await label('Тег ИИ').selectOption('теория функций');

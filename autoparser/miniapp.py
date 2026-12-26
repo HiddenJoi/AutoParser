@@ -1,14 +1,15 @@
 import hmac
 import json
 import time
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
-from aiogram.types import MenuButtonWebApp, WebAppInfo
 
 from .catalog import CATALOG
 from .config import Sources
 from .focus import Focus
+from .flashcards import add_flashcard_routes
 from .graph_ai import add_graph_routes
 from .hse_api import add_hse_routes
 from .learning import add_learning_routes
@@ -24,9 +25,13 @@ from .views import (
 )
 
 MENU_LABEL = 'Открыть Mini App'
+if TYPE_CHECKING:
+    from aiogram.types import MenuButtonWebApp
+
 STATIC_PATHS = (
     '/', '/index.html', '/app.js', '/style.css', '/config.js', '/SourceSans3.woff2', '/SourceSans3-LICENSE.txt',
     '/studio.js', '/studio.css', '/desk.js', '/desk.css', '/focus.js', '/markup.js',
+    '/route.js', '/obsidian.js', '/flashcards.js', '/layers.js',
     '/schedule.js', '/schedule.css', '/learning.js', '/learning.css', '/graph.js', '/performance.js', '/performance.css',
     '/changes.js', '/changes.css', '/offline', '/offline.html', '/offline.js', '/offline-sw.js', '/offline.css',
     '/marked.min.js', '/marked-LICENSE.txt', '/katex.min.js', '/katex-LICENSE.txt',
@@ -42,7 +47,9 @@ def miniapp_origin(url: str) -> str:
     return f'https://{parsed.netloc.lower()}'
 
 
-def menu_button(url: str) -> MenuButtonWebApp:
+def menu_button(url: str) -> 'MenuButtonWebApp':
+    from aiogram.types import MenuButtonWebApp, WebAppInfo
+
     return MenuButtonWebApp(text=MENU_LABEL, web_app=WebAppInfo(url=url))
 
 
@@ -190,6 +197,7 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
     add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
     add_hse_routes(app, database, owner_id, json_object)
     add_graph_routes(app, database, owner_id, json_object)
+    add_flashcard_routes(app, database, owner_id, json_object)
     add_workspace_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
     for add_routes in (add_schedule_routes, add_performance_routes, add_learning_routes):
         add_routes(app, database, sources, owner_id, personal_owner_id, json_object)

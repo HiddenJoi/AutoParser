@@ -4,6 +4,7 @@ const resource = path => new URL(path, self.location.href).href;
 const reader = resource('offline.html');
 const cleanReader = resource('offline');
 const assets = [reader, ...['offline.css', 'offline.js', 'style.css', 'SourceSans3.woff2'].map(resource)];
+const mathAssets = ['markup.js', 'katex.min.js'].map(resource);
 
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
@@ -16,7 +17,8 @@ self.addEventListener('message', event => {
   event.waitUntil((async () => {
     try {
       const cache = await caches.open(CACHE);
-      await cache.addAll(assets.map(url => new Request(url, {
+      const shell = event.data.math === true ? [...assets, ...mathAssets] : assets;
+      await cache.addAll(shell.map(url => new Request(url, {
         credentials: 'omit', mode: 'same-origin', cache: 'no-store',
       })));
       port.postMessage({ ready: true });
@@ -29,7 +31,7 @@ self.addEventListener('message', event => {
 self.addEventListener('fetch', event => {
   const { request } = event;
   const url = request.url === cleanReader ? reader : request.url;
-  if (request.method !== 'GET' || !assets.includes(url)) return;
+  if (request.method !== 'GET' || !(assets.includes(url) || mathAssets.includes(url))) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const cached = await cache.match(url);

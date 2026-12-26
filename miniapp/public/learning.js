@@ -1,9 +1,18 @@
+import { studyDeck } from './flashcards.js';
+import { fileLayer, isSource, sourceKey, exportGraph } from './layers.js';
+import { readingLists, studyRoute } from './route.js';
 import { graphScene } from './graph.js';
 
-// Personal learning workspace. All labels, task names, notes and model output are plain text.
+// Render text through DOM nodes or the safe Markdown and math renderers.
 const lrKinds = { topic: 'Тема', item: 'Задание', material: 'Материал', document: 'Документ', note: 'Заметка' };
 const lrLevels = { new: 'Не изучено', practice: 'Повторить', ready: 'Знаю' };
 const lrOrigins = { personal: 'Личная дата', task: 'Из задания', schedule: 'Расписание ВШЭ', archive: 'Архив' };
+const kindName = node => node.kind === 'digest' ? 'Заметка ИИ' : lrKinds[node.kind];
+function math(ctx, el, text) {
+  const block = el('p', 'lr-copy', text);
+  ctx.renderMathText?.(block, text);
+  return block;
+}
 const nodeKey = row => row.kind + ':' + row.id;
 const examDay = value => value?.slice(0, 10);
 const dayLabel = (value, year = false) => value ? new Date(examDay(value) + 'T12:00:00+03:00')
@@ -136,13 +145,68 @@ export async function mountGraph(ctx) {
     options, modal, remove, level } = ui;
   let data = await api('/api/learning');
   if (signal.aborted) return;
+  const digests = params.graphLayer === 'digests';
+  const roadmap = params.graphLayer === 'roadmap';
+  const extended = roadmap || params.extended || (!params.graphLayer &&
+    !!(params.topicId || params.graphNode || params.tag || params.query));
+  const graphLayer = roadmap ? 'roadmap' : digests ? 'digests' : 'files';
+  let projection, waitingFor = params.sourceKey;
+  const deck = studyDeck(ctx, ui, data.courses, () => {
+    if (!digests || signal.aborted) return;
+    resetIndex();
+    if (waitingFor) {
+      const match = projection.project(waitingFor);
+      if (match) {
+        waitingFor = '';
+        selected = match;
+        openPane(info, false);
+      } else if (!deck.pending) {
+        ctx.notify('Для этого файла нет конспекта. Проверь, есть ли в нём читаемый текст.');
+        waitingFor = '';
+      }
+    }
+    refresh();
+  });
+  const switchTo = (name, more = {}) => go('graph', {
+    graphLayer: name, completedSteps: [...doneSteps], lastGoal: routeId || params.lastGoal, ...more,
+  });
+  const tabs = group('layers');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Граф знаний');
+  for (const [id, label, icon] of [['files', 'Исходники', 'docs'], ['digests', 'Заметки ИИ', 'note'],
+    ['roadmap', 'RoadMap', 'graph']]) {
+    const button = action(label, () => switchTo(id), 'lr-layer', icon);
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(graphLayer === id));
+    tabs.append(button);
+  }
+  tabs.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    tabs.children[([...tabs.children].indexOf(event.target) + step + 3) % 3].focus();
+  });
+  const save = only => {
+    const nodes = extended ? all.filter(isSource) : all;
+    const keys = new Set(nodes.map(nodeKey));
+    const edges = lines.filter(edge => keys.has(edge.a) && keys.has(edge.b));
+    return exportGraph(ctx, ui, nodes, edges, tags, data.courses, only);
+  };
+  const download = action('Obsidian', () => save(), 'lr-download', 'folder');
+  download.setAttribute('aria-label', 'Экспорт в Obsidian');
+  download.title = 'Скачать все файлы вкладки в формате Markdown';
+  const cardsButton = action('Флэш-карточки', () => deck.open(), 'lr-cards-btn', 'cap');
+  cardsButton.setAttribute('aria-label', 'Флэш-карточки');
+  cardsButton.title = 'Флэш-карточки';
+  const header = group('layer-bar', tabs, row(roadmap ? null : download, cardsButton));
   let selected = params.graphNode || (params.topicId ? 'topic:' + params.topicId : '');
   let remembered, rememberedPane;
   let all, index, connections, tags, shown, adjacency, lines, layer;
   let listOffset = 0, relatedOffset = 0, currentTag = params.tag || '', progress = null;
   let ai = {}, loading = true, request = 0;
   const course = choice('Предмет', { '': 'Все предметы', ...data.courses }, params.course || '');
-  const kind = choice('Тип узла', { '': 'Все типы', ...lrKinds });
+  const kind = choice('Тип узла', { '': 'Все типы', ...(extended ? lrKinds : { document: 'Документ', material: 'Материал' }) });
+  kind.hidden = digests;
   const tag = choice('Тег ИИ', { '': 'Все теги' });
   const allTags = '\u0001';
   const search = control('', 100, 'Поиск по графу', 'search');
@@ -154,14 +218,17 @@ export async function mountGraph(ctx) {
   const showReason = muted('');
   showReason.setAttribute('role', 'status');
   const restore = action('Скрытые', () => rejectedList());
-  const retry = action('Обновить', () => loadAI(true));
+  const retry = action('Обновить', async () => {
+    if (digests) void deck.load();
+    await loadAI(true);
+  });
   const directory = group('directory');
   const map = group('map');
   const info = group('inspector');
   const suggestions = group('suggestions');
   const counts = el('span', 'lr-counts');
   const status = group('ai', counts, showReason, restore);
-  const empty = group('empty', el('h2', '', 'Ничего не найдено'), action('Сбросить фильтры', clearFilters));
+  const empty = group('empty', el('h2', '', 'Ничего не найдено'), action('Сбросить фильтры', () => digests && deck.error ? deck.load() : clearFilters));
   const orphans = control('', null, '', 'checkbox');
   orphans.checked = true;
   const depth = choice('Глубина', { 1: 'Один шаг', 2: 'Два шага', 3: 'Три шага' }, '1');
@@ -220,6 +287,125 @@ export async function mountGraph(ctx) {
       plot.center();
     }),
     muted('Нажми на узел, чтобы открыть его. Правая кнопка или долгое нажатие покажут связи. При наведении подсказки ИИ отмечены пунктиром.'));
+  const route = group('route');
+  const routeGoal = choice('Цель подготовки', {});
+  const routeList = group('itinerary');
+  const routeHead = group('route-summary');
+  const doneSteps = new Set(params.completedSteps || []);
+  let books;
+  let routeId = params.routeId || (roadmap && params.lastGoal) || '', routeStep = '';
+  routeHead.setAttribute('aria-live', 'polite');
+  routeGoal.addEventListener('change', () => {
+    routeId = routeGoal.value;
+    routeStep = '';
+    refresh();
+    route.closest('.lr-pane-body').scrollTop = 0;
+  });
+  const goalField = field('Цель подготовки', routeGoal);
+  route.append(goalField, routeHead, routeList);
+  function openRoute(id) {
+    switchTo('roadmap', { routeId: id });
+  }
+  function rememberRoute() {
+    ctx.remember?.('graph', { graphLayer, routeId, completedSteps: [...doneSteps] }, 'Граф знаний', 'graph');
+  }
+  function renderRoute() {
+    const book = books.get(routeId);
+    const plan = book || studyRoute(data, routeId, connections);
+    const numbers = new Map(), routeKeys = new Set();
+    routeList.replaceChildren();
+    routeHead.replaceChildren();
+    goalField.hidden = !routeGoal.options.length;
+    if (!plan.steps.length) {
+      routeHead.append(muted(plan.cycle ? 'Темы ссылаются друг на друга по кругу. Проверь связи «Сначала изучить».'
+        : 'Добавь первую тему, чтобы собрать маршрут.'), plan.cycle
+          ? action('Проверить связи', () => choose('topic:' + routeId))
+          : action('Добавить тему', () => editTopic(), '', 'plus'));
+      return;
+    }
+    const total = plan.steps.length;
+    const complete = step => doneSteps.has(step.key) || step.state === 'ready';
+    const finished = plan.steps.filter(complete).length;
+    const next = plan.steps.find(step => !complete(step));
+    const subject = data.courses[plan.steps.at(-1).topic.course];
+    const nextExam = data.exams.find(exam => exam.deadline && exam.deadline.slice(0, 10) >= data.today &&
+      plan.steps.at(-1).cards.some(ticket => ticket.exam_id === exam.id));
+    const head = split(muted(nextExam ? nextExam.title + ' · ' + dayLabel(nextExam.deadline) : subject), el('strong', '', finished + ' из ' + total));
+    const bar = el('progress');
+    bar.setAttribute('aria-label', 'Пройдено тем');
+    bar.max = total;
+    bar.value = finished;
+    routeHead.append(head, bar);
+    if (book) routeHead.append(muted('В порядке названий файлов'));
+    if (!next) routeHead.append(el('strong', 'lr-ready', 'Все темы пройдены'));
+    if (!plan.steps.some(step => step.key === routeStep)) routeStep = next?.key || plan.steps.at(-1).key;
+    for (const [i, step] of plan.steps.entries()) {
+      const { topic, resources, cards, key } = step;
+      routeKeys.add(key);
+      for (const { other } of resources) routeKeys.add(nodeKey(other));
+      numbers.set(key, { n: i + 1, complete: complete(step), active: key === routeStep });
+      const stepTitle = action(topic.title, () => choose(key), 'lr-text-action');
+      stepTitle.title = book ? 'Свойства файла' : 'Свойства темы';
+      const number = el('span', 'lr-stop', complete(step) ? '✓' : String(i + 1));
+      const label = complete(step) ? el('span', 'lr-level lr-ready', 'Пройдено') : level(step.state);
+      const stepBody = group('step-body', split(stepTitle, label));
+      const line = group('step', number, stepBody);
+      if (key === routeStep) line.setAttribute('aria-current', 'step');
+      if (complete(step)) line.classList.add('lr-passed');
+      if (step.reminder && !complete(step)) {
+        stepBody.append(group('recall', el('strong', '', 'Из прошлой попытки'), math(ctx, el, step.reminder)));
+      }
+      const links = group('study-links');
+      function resourceButton(edge) {
+        const { other } = edge;
+        const icon = { document: 'docs', material: 'book', note: 'note', item: 'today' }[other.kind];
+        const link = action(other.title, () => openResource(other), 'lr-study-link', icon);
+        link.title = lrKinds[other.kind] + ' · ' + other.title;
+        if (edge.ai) link.append(el('span', 'lr-inferred', 'ИИ'));
+        return link;
+      }
+      function cardButton(ticket) {
+        const b = action(ticket.title, () => go('exams', { id: ticket.exam_id, ticketId: ticket.id }), 'lr-study-link', 'cap');
+        b.title = 'Билет · ' + ticket.prompt;
+        return b;
+      }
+      const reading = resources.find(edge => edge.other.kind !== 'item');
+      const task = resources.find(edge => edge.other.kind === 'item');
+      if (reading) links.append(resourceButton(reading));
+      if (reading && isSource(reading.other)) links.append(action('Повторить по карточкам',
+        () => deck.open(nodeKey(reading.other)), 'lr-study-link', 'bolt'));
+      if (cards.length) links.append(cardButton(cards[0]));
+      if (task) links.append(resourceButton(task));
+      const extras = [...resources.filter(edge => edge !== reading && edge !== task).map(resourceButton),
+        ...cards.slice(1).map(cardButton)];
+      if (extras.length) {
+        const extra = el('details');
+        extra.append(el('summary', '', 'Ещё ' + extras.length), ...extras);
+        links.append(extra);
+      }
+      if (book) links.append(action('Открыть файл', () => openResource(topic), 'lr-study-link', 'docs'),
+        action('Карточки', () => deck.open(key), 'lr-study-link', 'cap'));
+      if (!links.childElementCount) links.append(action('Разобрать с репетитором',
+        () => go('tutor', { topic: topic.title, course: topic.course }), 'lr-study-link', 'book'));
+      stepBody.append(links);
+      if (step.state !== 'ready') {
+        const start = cards.length && !complete(step) && key === routeStep
+          ? action('Проверить себя', () => go('exams', { id: cards[0].exam_id, ticketId: cards[0].id }), 'action', 'cap')
+          : null;
+        const mark = action(complete(step) ? 'Вернуть в план' : 'Пройдено', () => {
+          if (doneSteps.has(key)) doneSteps.delete(key);
+          else doneSteps.add(key);
+          routeStep = '';
+          refresh();
+          routeList.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+        }, 'lr-mark', complete(step) ? 'history' : 'done');
+        mark.setAttribute('aria-label', (complete(step) ? 'Вернуть в план' : 'Отметить пройденным') + ' · ' + topic.title);
+        stepBody.append(row(start, mark));
+      }
+      routeList.append(line);
+    }
+    return { ...plan, routeKeys, numbers };
+  }
   const toolbar = group('graph-actions');
   const panels = new Map();
   let pane = null, local = false;
@@ -229,7 +415,13 @@ export async function mountGraph(ctx) {
     return button;
   }
   function openPane(target, redraw = true) {
+    if (target === route && pane !== route) {
+      routeId ||= index?.get(selected)?.kind === 'topic' ? index.get(selected).id : data.topics[0]?.id || routeGoal.value;
+      routeGoal.value = routeId || '';
+      local = false;
+    }
     pane = target;
+    section.classList.toggle('lr-route-open', pane === route);
     for (const [content, { shell, button }] of panels) {
       shell.hidden = target !== content;
       button.setAttribute('aria-expanded', String(!shell.hidden));
@@ -249,6 +441,7 @@ export async function mountGraph(ctx) {
     return shell;
   }
   const localButton = glyph('Локальный граф', 'graph', () => {
+    if (pane === route) openPane(null, false);
     local = !local;
     if (local) {
       // The query found a node. Its neighbours need not match that query.
@@ -260,7 +453,15 @@ export async function mountGraph(ctx) {
     refresh();
   });
   const add = glyph('Добавить тему', 'plus', () => editTopic());
-  toolbar.append(add, localButton);
+  const expand = action('Все узлы', () => switchTo('files', { extended: !extended }), 'lr-expand', 'folder');
+  expand.setAttribute('aria-pressed', String(!!extended));
+  expand.title = 'Включить темы, задания и личные заметки';
+  expand.setAttribute('aria-label', 'Все узлы');
+  if (!digests && !roadmap) toolbar.append(expand);
+  if (extended) toolbar.append(add);
+  toolbar.append(localButton);
+  const pathPane = panel('Маршрут подготовки', 'cap', route);
+  panels.get(route).button.hidden = !roadmap;
   const lists = panel('Список узлов', 'menu', directory, suggestions);
   const inspector = panel('Свойства узла', 'split', info);
   const optionsPane = panel('Настройки графа', 'settings', settings);
@@ -271,7 +472,8 @@ export async function mountGraph(ctx) {
   const scope = group('scope', depth, clear);
   const bar = group('graph-bar', finder, toolbar);
   section.classList.add('lr-graph');
-  section.append(el('h1', '', 'Граф знаний'), map, bar, scope, status, empty, lists, inspector, optionsPane);
+  section.classList.toggle('lr-digests', digests);
+  section.append(header, el('h1', '', 'Граф знаний'), map, bar, scope, status, empty, lists, inspector, optionsPane, pathPane);
   const plot = graphScene(map, ctx, ui, {
     select(key, inspect) {
       if (key.startsWith('tag:')) {
@@ -286,15 +488,29 @@ export async function mountGraph(ctx) {
       }
       const node = index.get(key);
       if (!node) return;
-      if (node.kind === 'topic' || inspect) choose(key);
+      if (pane === route && !inspect) {
+        if (node.kind === 'topic' || books.has(routeId)) {
+          routeStep = key;
+          refresh();
+          routeList.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+        } else openResource(node);
+        return;
+      }
+      if (node.kind === 'topic' || digests || inspect) choose(key);
       else {
-        ctx.remember?.('graph', { graphNode: key }, 'Граф знаний', 'graph');
+        rememberNode(key, true);
         openResource(node);
       }
     },
     close() { openPane(null); },
   });
   openPane(params.topicId || (params.graphNode && !params.tag && params.inspect !== false) ? info : null);
+  function rememberNode(key, inspect) {
+    const source = digests && inspect && index.get(key);
+    ctx.remember?.('graph', { graphLayer, extended, graphNode: key, inspect, completedSteps: [...doneSteps],
+      sourceKey: source ? sourceKey(source) : waitingFor,
+      lastGoal: routeId || params.lastGoal }, 'Граф знаний', 'graph');
+  }
   if (params.graphNode || params.topicId) info.dataset.chosen = 'true';
   function clearFilters() {
     currentTag = tag.value = course.value = kind.value = search.value = '';
@@ -438,7 +654,7 @@ export async function mountGraph(ctx) {
     if (signal.aborted) return;
     const entries = result.errors.map(error => {
       const line = group('entry', el('strong', '', error.title), muted(timeLabel(error.tried_at)),
-        el('p', 'lr-copy', error.mistake || 'Нужно повторить'));
+        math(ctx, el, error.mistake || 'Нужно повторить'));
       if (error.round_id) line.append(action('К попытке', () => go('exams', {
         id: error.exam_id, roundId: error.round_id, ticketId: error.ticket_id,
       })));
@@ -464,7 +680,7 @@ export async function mountGraph(ctx) {
     const holder = group('records');
     const pages = group('choices');
     const picker = modal('Скрытые теги и связи', [pages, holder]);
-    const title = key => index.get(key)?.title || 'Недоступный узел';
+    const title = key => index.get(projection ? projection.project(key) : key)?.title || 'Недоступный узел';
     function show(offset) {
       if (!ai.rejected?.length) return picker.close();
       pages.replaceChildren(paginate(ai.rejected, 16, 'скрытых записей', (entries, start) => {
@@ -543,6 +759,7 @@ export async function mountGraph(ctx) {
       if (kind.value !== entry.kind) kind.value = '';
       currentTag = search.value = tag.value = '';
     }
+    waitingFor = '';
     selected = key;
     openPane(info, false);
     info.dataset.chosen = 'true';
@@ -557,10 +774,16 @@ export async function mountGraph(ctx) {
     void loadAI();
   }
   function resetIndex() {
-    all = [...data.topics.map(topic => ({ ...topic, kind: 'topic' })), ...data.resources];
+    layer = null;
+    projection = extended ? null : fileLayer(data, digests ? deck.notes : null);
+    all = projection?.rows || [...data.topics.map(topic => ({ ...topic, kind: 'topic' })), ...data.resources];
     index = new Map(all.map(node => [nodeKey(node), node]));
+    books = roadmap ? readingLists(data) : new Map();
+    if (!index.has('topic:' + routeId) && !books.has(routeId)) routeId = '';
+    options(routeGoal, Object.fromEntries([...data.topics.map(topic => [topic.id,
+      topic.title + ' · ' + data.courses[topic.course]]), ...Array.from(books, ([id, book]) => [id, book.label])]), routeId);
     suggestions.replaceChildren();
-    if (data.suggestions?.length) {
+    if (extended && data.suggestions?.length) {
       const select = choice('Тема репетитора', Object.fromEntries(data.suggestions.map((entry, i) =>
         [i, entry.title + ' · ' + data.courses[entry.course]])));
       suggestions.append(muted('Из репетитора'), select,
@@ -574,6 +797,7 @@ export async function mountGraph(ctx) {
     connections = new Map();
     tags = new Map();
     function add(edge) {
+      if (projection && adjacency.get(edge.a)?.has(edge.b)) return;
       if (edge.a === edge.b || !adjacency.has(edge.a) || !adjacency.has(edge.b)) return;
       for (const [left, right] of [[edge.a, edge.b], [edge.b, edge.a]]) {
         adjacency.get(left).add(right);
@@ -582,14 +806,16 @@ export async function mountGraph(ctx) {
       }
       lines.push(edge);
     }
-    for (const link of data.links) add({ a: link.kind + ':' + link.target_id,
+    const project = name => projection ? projection.project(name) : name;
+    if (projection) { for (const edge of projection.links) add(edge); }
+    else for (const link of data.links) add({ a: link.kind + ':' + link.target_id,
       b: link.from_kind ? link.from_kind + ':' + link.from_id : 'topic:' + link.topic_id,
       directed: !link.readonly && link.kind === 'topic', link });
     const tagIndex = new Map(), tagLinks = [];
     if (ai.available && useAI.checked) {
-      for (const edge of ai.edges || []) add({ a: edgeKey(edge, 'from'), b: edgeKey(edge, 'to'), ai: edge });
+      for (const edge of ai.edges || []) add({ a: project(edgeKey(edge, 'from')), b: project(edgeKey(edge, 'to')), ai: edge });
       for (const entry of ai.tags || []) {
-        const key = nodeKey(entry);
+        const key = project(nodeKey(entry));
         if (!index.has(key)) continue;
         if (!tags.has(key)) tags.set(key, []);
         tags.get(key).push(entry);
@@ -605,15 +831,21 @@ export async function mountGraph(ctx) {
   function refresh(reveal = false) {
     if (signal.aborted) return;
     prepareLayer();
+    const routing = pane === route;
+    if (routing && !routeId) routeId = routeGoal.value;
+    const plan = routing && renderRoute();
+    finder.hidden = routing;
+    scope.hidden = routing;
     const q = lrText(search.value);
     shown = all.filter(node => {
+      if (routing) return !plan || plan.routeKeys.has(nodeKey(node));
       if (kind.value && node.kind !== kind.value || course.value && node.course !== course.value) return false;
       const keywords = (tags.get(nodeKey(node)) || []).map(entry => entry.tag);
       if (!tag.disabled && tag.value && !keywords.includes(tag.value)) return false;
-      return !q || lrText([node.title, data.courses[node.course], ...keywords].join(' ')).includes(q);
+      return !q || lrText([node.title, data.courses[node.course], node.body, ...keywords].join(' ')).includes(q);
     });
     const visible = new Set(shown.map(nodeKey));
-    if (!orphans.checked) {
+    if (!routing && !orphans.checked) {
       const connected = new Set();
       if (display.tagNodes) for (const key of tags.keys()) connected.add(key);
       for (const edge of lines) if (visible.has(edge.a) && visible.has(edge.b)) {
@@ -639,7 +871,7 @@ export async function mountGraph(ctx) {
     }
     const records = [];
     const tagged = new Map();
-    if (display.tagNodes) {
+    if (!routing && display.tagNodes) {
       for (const link of layer.tagLinks) if (visible.has(link.a)) {
         if (!tagged.has(link.b)) tagged.set(link.b, []);
         tagged.get(link.b).push(link.a);
@@ -666,7 +898,8 @@ export async function mountGraph(ctx) {
       for (const key of visible) if (!reached.has(key)) visible.delete(key);
       for (const key of tagged.keys()) if (!reached.has(key)) tagged.delete(key);
     }
-    const graphLinks = lines.filter(edge => visible.has(edge.a) && visible.has(edge.b));
+    const graphLinks = plan?.links || lines.filter(edge => visible.has(edge.a) && visible.has(edge.b) &&
+      (!plan || plan.edges.has(edge.link || edge.ai)));
     const filters = [course.value && data.courses[course.value], kind.value && lrKinds[kind.value],
       tag.value && '#' + tag.value, !orphans.checked && 'Со связями', !useAI.checked && 'Без ИИ'].filter(Boolean);
     clear.hidden = !filters.length;
@@ -683,21 +916,43 @@ export async function mountGraph(ctx) {
     empty.hidden = !!shown.length;
     empty.querySelector('h2').textContent = all.length ? 'Ничего не найдено' : 'Здесь появятся твои темы и материалы';
     empty.querySelector('button').hidden = !all.length;
+    empty.querySelector('button').textContent = 'Сбросить фильтры';
+    download.disabled = (digests && deck.pending) || !all.some(row => isSource(row) || row.kind === 'digest');
+    if (routing && !routeId) empty.hidden = true;
+    if (!all.length && !extended) {
+      empty.querySelector('h2').textContent = digests
+        ? (deck.pending || deck.error ? deck.label : 'Нет исходников с читаемым текстом')
+        : 'Добавь файл в разделе «Материалы»';
+    }
     plot.update(records, graphLinks,
-      pane === info || local ? selected : '', display, Object.keys(data.courses), local);
+      pane === info || local ? selected : '', plan
+        ? { ...display, arrows: true, steps: plan.numbers, distance: 128, colors: 'topic' } : display, Object.keys(data.courses), local);
     if (reveal || remembered == null && params.graphNode) {
       listOffset = Math.max(0, Math.floor(shown.findIndex(node => nodeKey(node) === selected) / 24) * 24);
     }
     const inspect = pane === info;
-    if (remembered !== selected || rememberedPane !== inspect) {
+    if (routing) {
+      rememberRoute();
+      rememberedPane = 'route';
+    } else if (remembered !== selected || rememberedPane !== inspect) {
       if (remembered !== selected) relatedOffset = 0;
-      ctx.remember?.('graph', { graphNode: selected, inspect }, 'Граф знаний', 'graph');
+      rememberNode(selected, inspect);
       remembered = selected;
       rememberedPane = inspect;
     }
     renderInfo(index.get(selected));
     renderDirectory();
     modelStatus();
+    if (digests) showReason.textContent = deck.label;
+    if (digests && !all.length && deck.error) {
+      empty.querySelector('button').hidden = false;
+      empty.querySelector('button').textContent = 'Повторить';
+    }
+    if (routing) showReason.textContent = plan?.links ? 'Порядок чтения' : 'Пунктиром показаны рекомендации ИИ';
+    if (projection && !digests && ai.available && !loading) {
+      showReason.textContent = showReason.textContent.split(' · Тегов')[0] + ' · Тегов ' + layer.names.length +
+        ' · Связей ИИ ' + lines.filter(edge => edge.ai).length;
+    }
   }
   function renderDirectory() {
     const title = el('h2', '', 'Всего · ' + shown.length);
@@ -713,7 +968,7 @@ export async function mountGraph(ctx) {
         }, 'lr-result');
         item.setAttribute('aria-pressed', String(nodeKey(node) === selected));
         item.append(el('strong', '', node.title),
-          el('span', '', lrKinds[node.kind] + ' · ' + (data.courses[node.course] || 'Другой предмет')));
+          el('span', '', kindName(node) + ' · ' + (data.courses[node.course] || 'Другой предмет')));
         listing.append(item);
       }
       if (!shown.length) listing.append(muted(all.length ? 'Проверь поиск или фильтры.' : 'Начни с первой темы.'));
@@ -729,11 +984,26 @@ export async function mountGraph(ctx) {
     const topic = node.kind === 'topic';
     const title = el('h2', '', node.title);
     title.tabIndex = -1;
-    const sub = [lrKinds[node.kind], data.courses[node.course],
+    const sub = [kindName(node), data.courses[node.course],
       node.done ? 'Выполнено' : node.pages ? node.pages + ' стр.' : null].filter(Boolean).join(' · ');
     info.append(muted(sub), title);
     const controls = row();
-    if (topic) {
+    if (!extended) {
+      if (digests) {
+        const rendered = group('abstract');
+        if (ctx.renderMarkup) ctx.renderMarkup(rendered, node.body);
+        else rendered.textContent = node.body;
+        info.append(rendered);
+        const source = { kind: node.source_kind, id: node.source_id };
+        controls.append(action('Исходник', () => openResource(source), '', 'docs'));
+      } else {
+        controls.append(action('Открыть', () => openResource(node), 'action', 'arrow'),
+          action('Заметка ИИ', () => switchTo('digests', { sourceKey: nodeKey(node) }), '', 'note'));
+      }
+      controls.append(action('Карточки', () => deck.open(sourceKey(node)), '', 'cap'),
+        action('Скачать .md', () => save(nodeKey(node))));
+      info.append(controls);
+    } else if (topic) {
       const status = row(level(node.mastery));
       if (node.review_on) status.append(muted(weak(node, data.today) ? 'Срок повторения наступил'
         : 'Следующий раз ' + dayLabel(node.review_on)));
@@ -743,7 +1013,7 @@ export async function mountGraph(ctx) {
       info.append(controls);
       const repeat = row(action('К репетитору', () => go('tutor', { course: node.course, topic: node.title }), '', 'cap'),
         action('Ошибки', () => history(node)));
-      info.append(repeat);
+      info.append(repeat, action('Построить маршрут', () => openRoute(node.id), '', 'cap'));
     } else {
       controls.append(action('Открыть', () => openResource(node), 'action', 'arrow'),
         action(data.topics.length ? 'Связать с темой' : 'Добавить тему', () => editLink(node), '', 'plus'));
@@ -778,19 +1048,21 @@ export async function mountGraph(ctx) {
       }
       const { other, link, ai: inferred } = edge;
       const label = inferred ? 'ИИ · Сходство ' + Number(inferred.score).toFixed(2).replace('.', ',')
-        : edge.directed ? (edge.b === selected ? 'Сначала изучить' : 'Дальше') : lrKinds[other.kind];
+        : edge.via || (edge.directed ? (edge.b === selected ? 'Сначала изучить' : 'Дальше') : kindName(other));
       const details = group('related', el('span', 'lr-kind', label),
         action(other.title, () => choose(nodeKey(other)), 'lr-text-action'));
       if (inferred?.tags?.length) details.append(muted(inferred.tags.map(value => '#' + value).join(' ')));
       let edit;
       if (inferred) edit = tool('×', 'Скрыть связь с «' + other.title + '»', () => feedback(inferred, true));
-      else if (link.readonly) details.append(muted(!link.from_kind || link.from_kind === 'note'
-        ? 'Ссылка из заметки' : 'Ссылка из материала'));
+      else if (link.readonly) {
+        if (!edge.via) details.append(muted(!link.from_kind || link.from_kind === 'note'
+          ? 'Ссылка из заметки' : 'Ссылка из материала'));
+      }
       else edit = tool('×', 'Убрать связь с «' + other.title + '»', async () => {
         await post({ action: 'unlink', topic_id: link.topic_id, kind: link.kind, target_id: link.target_id });
         await reload(selected);
       });
-      const line = split(details, row(other.kind !== 'topic'
+      const line = split(details, row(other.kind !== 'topic' && !digests
         ? tool('↗', 'Открыть «' + other.title + '»', () => openResource(other)) : null, edit));
       line.classList.add('lr-relation');
       if (inferred) line.classList.add('lr-similar');
@@ -807,7 +1079,12 @@ export async function mountGraph(ctx) {
   }
 
   resetIndex();
+  if (roadmap) {
+    routeId ||= data.links.find(link => !link.readonly && !link.from_kind && link.kind === 'topic')?.topic_id;
+    openPane(route, false);
+  }
   refresh(Boolean(params.topicId || params.graphNode));
+  if (digests) void deck.load();
   void loadAI();
 }
 
@@ -931,11 +1208,11 @@ export async function mountExams(ctx) {
     details.dataset.ticket = ticket.id;
     details.append(title);
     const body = group('ticket-info');
-    if (ticket.prompt) body.append(el('p', 'lr-copy', ticket.prompt));
+    if (ticket.prompt) body.append(math(ctx, el, ticket.prompt));
     const topic = data.topics.find(entry => entry.id === ticket.topic_id);
     if (topic) body.append(action('В графе · ' + topic.title, () => go('graph', { topicId: topic.id }), 'lr-text-action'));
     if (ticket.review_on) body.append(muted('Следующее повторение ' + dayLabel(ticket.review_on, true)));
-    if (ticket.mistake) body.append(el('p', 'lr-copy', 'Заметка · ' + ticket.mistake));
+    if (ticket.mistake) body.append(math(ctx, el, 'Заметка · ' + ticket.mistake));
     if (!active) body.append(row(
       action('Тренироваться', () => start(exam, { mode: 'ticket', ticket_id: ticket.id }), 'action', 'cap'),
       action('Изменить', () => editTicket(exam, ticket), '', 'edit'),
@@ -1174,7 +1451,7 @@ function renderSession(ctx, ui, container, exam, round, showSession, back, pendi
   }
   function assessed(record) {
     const box = group('assessment', row(level(record.result), muted('Повторить ' + dayLabel(record.review_on, true))));
-    if (record.mistake) box.append(el('p', 'lr-copy', record.mistake));
+    if (record.mistake) box.append(math(ctx, el, record.mistake));
     return box;
   }
   function gradeInput(card, record) {
@@ -1215,16 +1492,16 @@ function renderSession(ctx, ui, container, exam, round, showSession, back, pendi
       el('h2', '', record.title));
     card.dataset.ticket = record.ticket_id;
     card.tabIndex = -1;
-    if (record.prompt) card.append(el('p', 'lr-copy', record.prompt));
+    if (record.prompt) card.append(math(ctx, el, record.prompt));
     if (active) draftInput(card, record);
     else {
       card.append(group('quoted', muted('Твой ответ'),
-        el('p', 'lr-copy', record.answer.trim() ? record.answer : 'Письменного ответа нет.')));
+        math(ctx, el, record.answer.trim() ? record.answer : 'Письменного ответа нет.')));
       const local = pendingDrafts.get(record.ticket_id);
       if (local && local !== record.answer) card.append(group('quoted', muted('Не успело сохраниться'),
-        el('p', 'lr-copy', local)));
+        math(ctx, el, local)));
       if (record.reference?.trim()) card.append(group('quoted', muted('Твой ответ для сверки'),
-        el('p', 'lr-copy', record.reference)));
+        math(ctx, el, record.reference)));
       gradeInput(card, record);
       if (finished && record.answer.trim() && typeof ctx.reviewAnswer === 'function') {
         const holder = el('div', 'lr-review');

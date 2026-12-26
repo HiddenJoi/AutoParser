@@ -59,6 +59,7 @@ async function run() {
     await page.locator('.agenda-card').filter({ hasText: 'Предел последовательности' })
       .getByRole('button', { name: 'Начать работу' }).click();
     await current('focus');
+    await page.locator('.focus-body math mfrac').first().waitFor();
     await btn('Пауза').waitFor();
     await page.waitForFunction(() => document.querySelector('.focus-clock')?.textContent >= '00:00:01');
     await btn('Пауза').click();
@@ -120,6 +121,34 @@ async function run() {
     await page.locator('.lr-ai').filter({ hasText: neural ? 'Тегов' : 'Ручные связи' }).waitFor({ timeout: 40000 });
     assert.equal(graphs[0].available, neural);
     assert.doesNotMatch(await page.locator('#content').textContent(), /Невидимая|Соседняя/);
+    const graphTab = name => page.getByRole('tab', {name, exact:true});
+    assert.equal(await page.getByRole('tab').count(), 3);
+    await graphTab('Заметки ИИ').click();
+    await page.locator('.lr-digests').waitFor();
+    await btn('Список узлов').click();
+    await page.locator('.lr-result').filter({ hasText: 'Критерий обратимости' }).click({timeout:40000});
+    await page.locator('.lr-abstract math').first().waitFor();
+    assert.doesNotMatch(await page.locator('.lr-catalog').textContent(), /Соседняя группа/);
+    await btn('Карточки').click();
+    await btn('Показать ответ').click();
+    await page.locator('.lr-flash-face math').first().waitFor();
+    const grade = page.waitForResponse(response => response.url().endsWith('/api/study-digest/review'));
+    await page.locator('.lr-ratings button').nth(2).click();
+    assert.equal((await grade).status(), 200);
+    await page.locator('.lr-deck-count').last().filter({ hasText: '1' }).waitFor();
+    await btn('Закрыть').click();
+    await page.reload();
+    await current('today');
+    await nav('graph');
+    await btn('Флэш-карточки').click();
+    const selector = page.getByLabel('Источник карточек');
+    await selector.locator('option').filter({ hasText: 'Критерий обратимости' }).waitFor({state:'attached',timeout:40000});
+    await selector.selectOption({label:'Критерий обратимости'});
+    await page.getByText(/Ближайшее повторение/).waitFor();
+    await btn('Закрыть').click();
+    await btn('Все узлы').click();
+    await page.locator('.lr-expand[aria-pressed=true]').waitFor();
+    await page.locator('.lr-ai').filter({ hasText: neural ? 'Тегов' : 'Ручные связи' }).waitFor({ timeout: 40000 });
     if (neural) {
       assert(graphs[0].tags.some(t => t.kind === 'note' && t.tag === 'пределы'));
       assert(graphs[0].edges.length > 0);

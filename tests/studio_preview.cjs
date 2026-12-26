@@ -70,6 +70,11 @@ async function exercise(browser, url, live) {
       await button('Настройки графа').click();
       await label('Тег ИИ').selectOption('');
     }
+    if (!live) {
+      await button('Все узлы').click();
+      await page.locator('.lr-expand[aria-pressed=true]').waitFor();
+      await page.locator('.lr-ai').filter({ hasText: 'E5 small · пример' }).waitFor();
+    }
     const map = page.locator('.lr-map canvas');
     assert(Number(await map.getAttribute('data-inferred')) > 0);
     assert.equal(Number(await map.getAttribute('data-nodes')), 28);

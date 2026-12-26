@@ -344,7 +344,7 @@ function reader(ctx, host, article, data, { compact = false, resync = () => {} }
       const part = el('section', 'desk-passage');
       if (article.match === i) part.classList.add('is-match');
       part.append(el('h3', '', [passage.filename, passage.page && 'Стр. ' + passage.page].filter(Boolean).join(' · ')),
-        el('p', 'student-text', passage.text));
+        ctx.renderPassage(el('p', 'student-text'), passage));
       text.append(part);
     }
     const hit = text.querySelector('.is-match');
@@ -543,7 +543,7 @@ export async function reviewAnswer(ctx, holder, roundId, ticketId) {
   const result = el('div', 'student-answer');
   const actions = el('div', 'desk-actions');
   const selected = () => review.excerpts[Number(sources.value)];
-  function refresh() { quote.textContent = selected().text; result.replaceChildren(); }
+  function refresh() { ctx.renderPassage(quote, selected()); result.replaceChildren(); }
   sources.addEventListener('change', refresh);
   refresh();
   controls.append(sources, quote, actions, result);

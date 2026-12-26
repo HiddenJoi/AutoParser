@@ -13,6 +13,11 @@ from .study_data import recent
 
 
 SCHEMA = '''
+CREATE TABLE IF NOT EXISTS learning_reviews (
+    user_id INTEGER NOT NULL, card_id TEXT NOT NULL, due TEXT NOT NULL,
+    minutes INTEGER NOT NULL, version INTEGER NOT NULL,
+    PRIMARY KEY (user_id,card_id)
+);
 CREATE TABLE IF NOT EXISTS learning_topics (
     user_id INTEGER NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, course TEXT NOT NULL,
     mastery TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,

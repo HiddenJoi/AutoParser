@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 from autoparser.bot import make_router
 from autoparser.config import GradeSheet, Metric, RosterEntry, Sources, load_sources
 from autoparser.google import CALLBACK_PATH, PURPOSES, SCOPE, Google, GoogleSettings, granted_scopes
-from autoparser.model import MOSCOW, PersonalTask
+from autoparser.model import MOSCOW, PersonalTask, SourceError
 from autoparser.profiles import grade_profiles, grade_signature, manual_profiles
 from autoparser.sheets import identity_key
 from autoparser.store import Database
@@ -43,6 +43,23 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(google.confirm(user_id + 1000, response.text.split()[-1]))
         self.assertTrue(google.confirm(user_id, response.text.split()[-1]))
 
+    async def test_workbooks_are_bound_locally_and_missing_ids_never_reach_google(self):
+        config = self.path.parent / 'sources.json'
+        local = self.path.parent / 'pad-books.local.json'
+        local.write_text('{"calculus":"test-book","cpp":""}', encoding='utf-8')
+        sources = load_sources(config, include_pad=True)
+        calculus = {s.spreadsheet for s in sources.grade_sheets if s.course == 'calculus'}
+        self.assertEqual(calculus, {'test-book'})
+        missing = next(s for s in sources.grade_sheets if s.course == 'cpp')
+        reader = AsyncMock()
+        sync = Sync(self.database, sources, None, None, None, sheets_key='unused')
+        with self.assertRaisesRegex(SourceError, 'pad-books'):
+            await sync.sheet_data(missing, None, reader)
+        reader.assert_not_awaited()
+        local.write_text('{"cpp":"not a valid id"}', encoding='utf-8')
+        with self.assertRaises(SourceError):
+            load_sources(config, include_pad=True)
+
     async def test_google_login_requests_only_selected_permissions(self):
         db = self.database
         db.set_group(101, '261')
@@ -53,7 +70,8 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
                 if request.method == 'POST':
                     return httpx.Response(200, json={'access_token': 'access', 'refresh_token': 'refresh',
                                                     'scope': ' '.join(scopes)})
-                return httpx.Response(200, json={'sub': 'alice', 'email': 'alice@example.test', 'hd': 'example.test', 'email_verified': True})
+                return httpx.Response(200, json={'sub': 'alice', 'email': 'alice@example.test',
+                                                 'hd': 'example.test', 'email_verified': True})
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
                 google = self.new_google(client)

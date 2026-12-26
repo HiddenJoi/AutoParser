@@ -59,6 +59,8 @@ class Sync:
 
     async def sheet_data(self, sheet: Sheet, user, reader=read_sheet, public_cache: dict | None = None,
                          *, with_access: bool = False):
+        if sheet.spreadsheet.startswith('LOCAL_PAD_BOOK_'):
+            raise SourceError('Укажи ID ведомости в pad-books.local.json')
         if not (self.sheets_key or self.google):
             raise SheetsConsent('Добавь GOOGLE_SHEETS_API_KEY в .env для открытых таблиц или настрой OAuth для закрытых')
         cache_key = (sheet.spreadsheet, sheet.range)

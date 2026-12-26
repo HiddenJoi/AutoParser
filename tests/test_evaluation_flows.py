@@ -27,6 +27,19 @@ class Evaluations(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         self.db.set_group(91, '262-1')
 
+    def test_staff_checks_require_the_matching_local_directory_entry(self):
+        rule = {'course': 'cpp', 'group': '267-1', 'role': 'teacher'}
+        case = ['Directory', 'Question', rule, 'example.test']
+        record = {'groups': ['267-1'], 'role': 'teacher', 'text': 'A. Example'}
+        fixture = {'error': None, 'body': {'entries': [record]}}
+        with patch.object(self.db.study, 'snapshot', return_value=fixture):
+            patterns = pad_check.reference_patterns(self.db, case)
+            self.assertEqual(len(patterns), 2)
+            self.assertRegex('A. Example', patterns[0])
+            self.assertNotRegex('AX Example', patterns[0])
+            rule['group'] = '266'
+            self.assertNotRegex('A. Example', pad_check.reference_patterns(self.db, case)[0])
+
     def test_scoring_covers_source_precision_and_abstention(self):
         question = ['Тема', 'Вопрос', ['предел'], r'example\.org']
         payload = dict(status='answered', answer='Предел определён.', sources=[dict(url='https://example.org/1')],

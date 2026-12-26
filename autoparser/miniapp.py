@@ -8,19 +8,34 @@ from aiohttp import web
 
 from .catalog import CATALOG
 from .config import Sources
+from .focus import Focus
+from .flashcards import add_flashcard_routes
+from .graph_ai import add_graph_routes
 from .hse_api import add_hse_routes
+from .learning import add_learning_routes
 from .model import SourceError, https_url
+from .performance import add_performance_routes
+from .schedule_routes import add_schedule_routes
 from .store import Database
 from .student_routes import add_student_routes
+from .workspace import add_workspace_routes
 from .views import (
     grade_section_data, grade_section_token, grade_setup_hint, grade_subjects, homework_items, section_labels,
     overall_ranking,
 )
 
 MENU_LABEL = 'Открыть Mini App'
-
 if TYPE_CHECKING:
     from aiogram.types import MenuButtonWebApp
+
+STATIC_PATHS = (
+    '/', '/index.html', '/app.js', '/style.css', '/config.js', '/SourceSans3.woff2', '/SourceSans3-LICENSE.txt',
+    '/studio.js', '/studio.css', '/desk.js', '/desk.css', '/focus.js', '/markup.js',
+    '/route.js', '/obsidian.js', '/flashcards.js', '/layers.js',
+    '/schedule.js', '/schedule.css', '/learning.js', '/learning.css', '/graph.js', '/performance.js', '/performance.css',
+    '/changes.js', '/changes.css', '/offline', '/offline.html', '/offline.js', '/offline-sw.js', '/offline.css',
+    '/marked.min.js', '/marked-LICENSE.txt', '/katex.min.js', '/katex-LICENSE.txt',
+)
 
 
 def miniapp_origin(url: str) -> str:
@@ -65,10 +80,11 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
 
     @web.middleware
     async def protect(request: web.Request, handler) -> web.StreamResponse:
-        if static and request.method == 'GET' and request.path in ('/', '/index.html', '/app.js', '/style.css', '/config.js'):
+        if static and request.method == 'GET' and request.path in STATIC_PATHS:
             response = await handler(request)
             response.headers['Content-Security-Policy'] = ("default-src 'none'; script-src 'self' https://telegram.org; "
-                                                          "style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+                                                          "style-src 'self'; font-src 'self'; connect-src 'self'; "
+                                                          "worker-src 'self'; base-uri 'none'; form-action 'none'")
             response.headers['X-Content-Type-Options'] = 'nosniff'
             response.headers['Referrer-Policy'] = 'no-referrer'
             response.headers['Cache-Control'] = 'no-store'
@@ -108,8 +124,10 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
 
     async def agenda(request: web.Request) -> web.Response:
         user = database.user(owner_id)
+        items = database.academic.items(owner_id)
         return web.json_response({'group': user['audience'] if user else None,
-                                  'items': database.academic.items(owner_id),
+                                  'items': items,
+                                  'active': Focus(database, owner_id).visible_session({x['id']: x for x in items}),
                                   'changes': database.academic.changes(owner_id, limit=5)})
 
     async def changes(request: web.Request) -> web.Response:
@@ -178,26 +196,31 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
     app.router.add_post('/api/items/{id}/status', item_status)
     add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
     add_hse_routes(app, database, owner_id, json_object)
+    add_graph_routes(app, database, owner_id, json_object)
+    add_flashcard_routes(app, database, owner_id, json_object)
+    add_workspace_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
+    for add_routes in (add_schedule_routes, add_performance_routes, add_learning_routes):
+        add_routes(app, database, sources, owner_id, personal_owner_id, json_object)
     if static:
         async def assets(request):
             if request.path == '/config.js':
                 return web.Response(text='export const apiBaseUrl = window.location.origin;\n',
                                     content_type='text/javascript')
-            name = request.path.lstrip('/') or 'index.html'
+            name = 'offline.html' if request.path == '/offline' else request.path.lstrip('/') or 'index.html'
             return web.FileResponse(static / name)
 
-        for path in ('/', '/index.html', '/app.js', '/style.css', '/config.js'):
+        for path in STATIC_PATHS:
             app.router.add_get(path, assets, allow_head=False)
     return app
 
 
-async def json_object(request):
+async def json_object(request, *, maximum=24 * 1024):
     if request.content_type != 'application/json':
         raise web.HTTPUnsupportedMediaType()
     try:
         raw = await request.read()
-        if len(raw) > 24 * 1024:
-            raise web.HTTPRequestEntityTooLarge(max_size=24 * 1024, actual_size=len(raw))
+        if len(raw) > maximum:
+            raise web.HTTPRequestEntityTooLarge(max_size=maximum, actual_size=len(raw))
         body = json.loads(raw)
     except ValueError as exc:
         raise web.HTTPBadRequest(reason='Некорректный JSON') from exc

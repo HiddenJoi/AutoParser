@@ -7,11 +7,15 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
+from . import performance_history
 from .academic import AcademicState, SCHEMA as ACADEMIC_SCHEMA, item_course, item_id, shared_item_id, version
 from .catalog import AUDIENCES, CATALOG
+from .learning import SCHEMA as LEARNING_SCHEMA
 from .model import Assignment, Grade, PersonalTask, SourceError, deadline_label, now_moscow, stamp, upcoming
+from .schedule_routes import SCHEMA as SCHEDULE_SCHEMA
 from .student_notices import SCHEMA as NOTICES_SCHEMA
 from .study_data import StudyData, SCHEMA as STUDY_SCHEMA
+from .workspace_store import SCHEMA as WORKSPACE_SCHEMA
 
 # Direct callers predating access tracking supplied only a credential.
 _UNSPECIFIED_ACCESS = object()
@@ -104,7 +108,8 @@ class Database:
         self.academic = AcademicState(self)
         self.study = StudyData(self)
         with self.connection as db:
-            db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA + ACADEMIC_SCHEMA + NOTICES_SCHEMA + STUDY_SCHEMA)
+            db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA + ACADEMIC_SCHEMA + NOTICES_SCHEMA + STUDY_SCHEMA
+                             + performance_history.SCHEMA + SCHEDULE_SCHEMA + LEARNING_SCHEMA + WORKSPACE_SCHEMA)
             columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
             for name, spec in {
                 'google_sub': 'TEXT', 'google_email': 'TEXT', 'google_scopes': 'TEXT',
@@ -121,6 +126,8 @@ class Database:
                 db.execute('ALTER TABLE academic_changes ADD COLUMN evidence TEXT')
             if 'ranking' not in {row['name'] for row in db.execute('PRAGMA table_info(grades)')}:
                 db.execute('ALTER TABLE grades ADD COLUMN ranking TEXT')
+            if 'from_text' not in {row['name'] for row in db.execute('PRAGMA table_info(workspace_links)')}:
+                db.execute('ALTER TABLE workspace_links ADD COLUMN from_text INTEGER NOT NULL DEFAULT 0')
 
             if db.execute('PRAGMA user_version').fetchone()[0] == 0:
                 self._upgrade_access_schema(shared_access_known)
@@ -269,6 +276,7 @@ class Database:
 
     def _clear_grades(self, user_id: int) -> None:
         db = self.connection
+        performance_history.clear(db, user_id)
         db.execute('DELETE FROM overall_rankings WHERE user_id = ?', (user_id,))
         db.execute('DELETE FROM grades WHERE user_id = ?', (user_id,))
         db.execute("DELETE FROM academic_changes WHERE user_id = ? AND scope = 'grade'", (user_id,))
@@ -348,7 +356,8 @@ class Database:
         db = self.connection
         db.execute('DELETE FROM assignments WHERE source = ?', (source,))
         db.execute('DELETE FROM source_status WHERE source = ? AND user_id = 0', (source,))
-        for table in ('academic_changes', 'academic_entries', 'academic_proposals', 'academic_progress'):
+        for table in ('academic_changes', 'academic_entries', 'academic_proposals', 'academic_progress',
+                      'schedule_event', 'focus_sessions'):
             db.execute(f"DELETE FROM {table} WHERE source = ? AND scope NOT IN ('personal', 'grade', 'manual')", (source,))
         db.execute("DELETE FROM outbox WHERE source=? AND (topic='assignment' OR topic LIKE 'study:due:%')", (source,))
 
@@ -389,6 +398,8 @@ class Database:
     def _clear_personal_source(self, user_id: int, source: str) -> None:
         db = self.connection
         self.academic.clear_source(user_id, source, 'personal')
+        for table in ('schedule_event', 'focus_sessions'):
+            db.execute(f"DELETE FROM {table} WHERE user_id = ? AND scope = 'personal' AND source = ?", (user_id, source))
         db.execute('DELETE FROM personal_tasks WHERE user_id = ? AND source = ?', (user_id, source))
         db.execute('DELETE FROM source_status WHERE user_id = ? AND source = ?', (user_id, source))
         db.execute('DELETE FROM outbox WHERE user_id = ? AND topic = ?', (user_id, f'personal:{source}'))
@@ -426,8 +437,8 @@ class Database:
                 # A public re-read confirms the current rows, not earlier private history.
                 self._clear_personal_source(user_id, source)
                 status = None
-            previous = {row['key']: row['deadline'] for row in db.execute(
-                'SELECT key, deadline FROM personal_tasks WHERE user_id = ? AND source = ?', (user_id, source))}
+            previous = {row['key']: row for row in db.execute(
+                'SELECT key, title, deadline FROM personal_tasks WHERE user_id = ? AND source = ?', (user_id, source))}
             db.execute('DELETE FROM personal_tasks WHERE user_id = ? AND source = ?', (user_id, source))
             db.executemany('INSERT INTO personal_tasks VALUES (?, ?, ?, ?, ?, ?, ?)',
                            ((user_id, source, task.key, label, task.title, task.deadline, task.url) for task in tasks))
@@ -435,14 +446,15 @@ class Database:
                 course = item_course({'subject': label})
                 for task in tasks:
                     identity = item_id(user_id, 'personal', source, task.key)
-                    field = 'deadline' if task.key in previous else 'assignment'
-                    self.academic.record(user_id, 'personal', source, identity, task.title, field,
-                                         previous.get(task.key), task.deadline if field == 'deadline' else task.title,
-                                         task.url, course=course)
+                    prior = previous.get(task.key)
+                    for field in (('title', 'deadline') if prior else ('assignment',)):
+                        self.academic.record(user_id, 'personal', source, identity, task.title, field,
+                                             prior[field] if prior else None, task.deadline if field == 'deadline' else task.title,
+                                             task.url, course=course)
             if status and status['last_success'] and status['access_kind'] != 'unknown' and self.user(user_id)['notified']:
                 now = now_moscow()
                 for task in tasks:
-                    if upcoming(task.deadline, now) and (task.key not in previous or previous[task.key] != task.deadline):
+                    if upcoming(task.deadline, now) and (task.key not in previous or previous[task.key]['deadline'] != task.deadline):
                         event = 'Изменился дедлайн' if task.key in previous else 'Новое задание'
                         due = deadline_label(task.deadline) if task.deadline else 'срок не указан'
                         self._queue(user_id, f'personal:{source}', f'{event}\n{label} · {task.title}\n{due}\n{task.url}',
@@ -546,7 +558,8 @@ class Database:
                 raise SourceError('Источник вернул повторяющиеся задания') from exc
             self._mark_success(source, 0, revision, access_owner=access_owner)
             if access_owner is not None:
-                for table in ('academic_changes', 'academic_entries', 'academic_proposals', 'academic_progress'):
+                for table in ('academic_changes', 'academic_entries', 'academic_proposals', 'academic_progress',
+                              'schedule_event', 'focus_sessions'):
                     db.execute(f"DELETE FROM {table} WHERE source = ? AND user_id != ? AND scope NOT IN ('personal', 'grade', 'manual')",
                                (source, access_owner))
                 if status and status['access_owner'] != access_owner:
@@ -558,9 +571,12 @@ class Database:
                     previous = before[user['id']].get(key)
                     if previous and previous['source'] == source and access_owner not in (None, user['id']):
                         continue
-                    if previous and previous['deadline'] == task['deadline']:
-                        continue
                     identity = shared_item_id(user['id'], task)
+                    if previous:
+                        self.academic.record(user['id'], task['audience'], task['source'], identity, task['title'],
+                                             'title', previous['title'], task['title'], task['url'], course=task['course'])
+                        if previous['deadline'] == task['deadline']:
+                            continue
                     if previous or (status and status['last_success']):
                         self.academic.record(user['id'], task['audience'], task['source'], identity, task['title'],
                                              'deadline' if previous else 'assignment',
@@ -620,6 +636,7 @@ class Database:
             self._mark_success(source, user_id, access_owner=access_owner)
             db.execute('UPDATE source_status SET signature=?, google_identity=? WHERE source=? AND user_id=?',
                        (signature, google_identity, source, user_id))
+            performance_history.record_grades(db, user_id, source, signature, grades, now_moscow().date())
 
     def grade_source_current(self, user: sqlite3.Row, source: str) -> bool:
         current = self.user(user['id'])
@@ -630,6 +647,7 @@ class Database:
 
     def _clear_grade_source(self, user_id: int, source: str) -> None:
         db = self.connection
+        performance_history.clear(db, user_id, source)
         db.execute('DELETE FROM overall_rankings WHERE user_id=?', (user_id,))
         self.academic.clear_source(user_id, source, 'grade')
         db.execute('DELETE FROM grades WHERE user_id = ? AND source = ?', (user_id, source))
@@ -662,6 +680,7 @@ class Database:
                 return
             db.execute('INSERT OR REPLACE INTO overall_rankings VALUES (?, ?)',
                        (user['id'], json.dumps(result)))
+            performance_history.record_ranking(db, user['id'], result, now_moscow().date())
 
     def read_overall_ranking(self, user_id: int) -> dict:
         row = self.connection.execute('SELECT result FROM overall_rankings WHERE user_id = ?', (user_id,)).fetchone()

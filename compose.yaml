@@ -5,6 +5,7 @@ services:
       target: ${HSE_BUILD_TARGET:-embedded}
       args:
         LOCAL_SEARCH: ${LOCAL_SEARCH:-0}
+        INSTALL_NEURAL: "${INSTALL_NEURAL:-0}"
     init: true
     restart: unless-stopped
     secrets:

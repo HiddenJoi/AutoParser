@@ -116,6 +116,11 @@ def configured():
         (model_dir() / Path(name).name).is_file() for name in FILES)
 
 
+def local_encoder():
+    """Get the verified CPU model without downloading anything. Call outside the event loop."""
+    return _encoder(model_dir()) if configured() else None
+
+
 async def index_missing(library, owner, *, document=None, required=False):
     if not required and not configured():
         return 0

@@ -1,4 +1,13 @@
 import { apiBaseUrl } from './config.js';
+import { createStudio } from './studio.js';
+import { mountSchedule } from './schedule.js';
+import { mountSimulator, mountAnalytics } from './performance.js';
+import { mountGraph, mountExams } from './learning.js';
+import { mountChanges } from './changes.js';
+import { graphNeighbours, mountMaterials, mountNotes, reviewAnswer, splitReader } from './desk.js';
+import { mountFocus } from './focus.js';
+import { renderMarkup, renderMathText } from './markup.js';
+import { addOfflineControls } from './offline.js';
 
 const telegram = window.Telegram?.WebApp;
 const content = document.querySelector('#content');
@@ -16,13 +25,20 @@ const agendaBuckets = {
   overdue: 'Просрочено', today: 'На сегодня', upcoming: 'Предстоит', undated: 'Без срока', done: 'Выполнено',
 };
 
-let tab = 'today';
+let tab = document.documentElement.dataset.preview === 'graph' ? 'graph' : 'today';
 let subject = null;
 let section = null;
 let subjectFilter = '';
 let request;
 let selectedItem = null;
 let chat = newChat();
+let routeParams = {};
+const screens = {
+  schedule: mountSchedule, simulator: mountSimulator, analytics: mountAnalytics,
+  graph: mountGraph, exams: mountExams, changes: mountChanges, notes: mountNotes,
+  materials: mountMaterials, focus: mountFocus,
+};
+const studio = createStudio({ element, icon, button, api, navigate, authenticated: !!telegram?.initData });
 
 function newChat(draft = '', item = null, course = null) {
   return { draft, item, course, id: null, turns: [], detailed: false };
@@ -40,6 +56,16 @@ function button(label, action, className = '') {
   node.type = 'button';
   node.addEventListener('click', action);
   return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
 }
 
 function applyTheme(theme) {
@@ -67,8 +93,13 @@ function heading(title, group) {
   const name = element('h1', '', title);
   name.tabIndex = -1;
   row.append(name);
-  if (group) row.append(element('p', 'group', `Группа ${group}`));
+  if (group) {
+    const badge = element('p', 'group', `Группа ${group}`);
+    badge.prepend(icon('users'));
+    row.append(badge);
+  }
   content.append(row);
+  return row;
 }
 
 function notice(text, actionLabel, action) {
@@ -80,7 +111,7 @@ function notice(text, actionLabel, action) {
   content.append(box);
 }
 
-function sourceLink(url, title) {
+function sourceLink(url, title, type = 'задания') {
   let target;
   try { target = new URL(url); } catch { return null; }
   if (target.protocol !== 'https:' || target.username || target.password) return null;
@@ -88,7 +119,7 @@ function sourceLink(url, title) {
   link.href = target.href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.setAttribute('aria-label', `Источник задания «${title}»`);
+  link.setAttribute('aria-label', `Источник ${type} «${title}»`);
   if (telegram?.openLink) {
     link.addEventListener('click', (event) => {
       event.preventDefault();
@@ -198,6 +229,7 @@ function pickList(items, choose) {
 }
 
 function back() {
+  if (screens[tab]) return studio.go('today');
   if (tab !== 'grades' || !subject) return;
   if (section && subject.sections.length > 1) section = null;
   else subject = section = null;
@@ -232,7 +264,11 @@ function showGrades(data) {
   if (!subject) {
     heading('Мои оценки');
     if (!data.hint && data.overall_ranking) showOverallRanking(data.overall_ranking);
-    content.append(button('Рассчитать итоговую', showGrading, 'grade-calculator'));
+    const tools = element('div', 'studio-grade-tools');
+    tools.append(button('Симулятор оценок', () => studio.go('simulator'), 'primary'),
+      button('Аналитика', () => studio.go('analytics')),
+      button('Рассчитать итоговую', showGrading, 'grade-calculator'));
+    content.append(tools);
     if (data.hint || !data.subjects.length) {
       notice(data.hint || 'Для выбранной группы пока нет ведомостей. Источники доступны через /status.');
     } else {
@@ -245,6 +281,7 @@ function showGrades(data) {
     return;
   }
 
+  studio.remember('grades', { gradeSubject: subject }, subject.title, 'grades');
   content.append(button(section && subject.sections.length > 1 ? '← К разделам' : '← К предметам', back, 'back'));
   const askCourse = button('Спросить о предмете', () => openTab('assistant', null, `Мои оценки по ${subject.title}?`, subject));
   if (!section) {
@@ -258,7 +295,9 @@ function showGrades(data) {
   }
 
   heading(section.title);
-  content.append(element('p', 'context', subject.title), askCourse);
+  const gradeTools = element('div', 'studio-grade-tools');
+  gradeTools.append(askCourse, button('Симулятор оценок', () => studio.go('simulator', { course: subject.course })));
+  content.append(element('p', 'context', subject.title), gradeTools);
   if (data.hint) {
     notice(data.hint);
     return;
@@ -401,12 +440,20 @@ async function api(path, options = {}) {
 }
 
 function openTab(next, item = null, question = '', course = null) {
+  studio.go(next, { item, question, course });
+}
+
+function navigate(next, params) {
+  const { item = null, question = '', course = null } = params;
   if (next === 'assistant' && (item || course || question)) {
     if (item || course) chat = newChat(question, item, course);
     else chat.draft = question;
+    if (params.documentId) chat.document = params.documentId;
   }
   tab = next;
-  subject = section = null;
+  routeParams = params;
+  subject = params.gradeSubject || null;
+  section = subject?.sections.length === 1 ? subject.sections[0] : null;
   selectedItem = item;
   render(true);
 }
@@ -459,9 +506,9 @@ function changeList(changes) {
     } else if (change.field === 'grade') {
       line.append(element('p', 'deadline', change.previous ? `${change.previous} → ${change.current}` : change.current));
     } else if (change.field === 'requirements' || change.field === 'title') {
-      line.append(element('p', 'student-text', change.current));
+      line.append(renderMathText(element('p', 'student-text'), change.current));
     }
-    if (change.evidence) line.append(element('blockquote', 'student-text', change.evidence));
+    if (change.evidence) line.append(renderMathText(element('blockquote', 'student-text'), change.evidence));
     line.append(element('p', 'subject', moscowTime.format(new Date(change.observed_at))));
     const link = sourceLink(change.url, change.title);
     if (link) line.append(link);
@@ -474,6 +521,53 @@ function dueDay(item) {
   if (!item.deadline || item.bucket === 'done' || item.completed_at) return null;
   if (item.deadline.length === 10) return item.deadline;
   return moscowDate.format(new Date(item.deadline));
+}
+
+function monthCalendar(counts, start, choose) {
+  const panel = element('section', 'calendar');
+  panel.id = 'month-calendar';
+  panel.setAttribute('aria-label', 'Календарь заданий');
+  const controls = element('div', 'calendar-heading');
+  const month = element('h2');
+  month.setAttribute('aria-live', 'polite');
+  const cells = element('div', 'calendar-days');
+  const cursor = new Date(start);
+  cursor.setUTCDate(1);
+  const title = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+  function navigate(label, offset) {
+    const control = button('', () => {
+      cursor.setUTCMonth(cursor.getUTCMonth() + offset);
+      draw();
+    });
+    control.setAttribute('aria-label', label);
+    control.append(icon('down'));
+    return control;
+  }
+  function draw() {
+    month.textContent = title.format(cursor).replace(/\sг\.$/, '');
+    cells.replaceChildren();
+    for (const name of ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']) cells.append(element('span', '', name));
+    const date = new Date(cursor);
+    const offset = (cursor.getUTCDay() + 6) % 7;
+    while (date.getUTCMonth() === cursor.getUTCMonth()) {
+      const key = date.toISOString().slice(0, 10);
+      const count = counts.get(key) || 0;
+      const control = button(String(date.getUTCDate()), () => choose(key));
+      control.dataset.day = key;
+      control.disabled = !count;
+      if (date.getUTCDate() === 1) control.style.gridColumnStart = String(1 + offset);
+      if (date.getTime() === start.getTime()) control.setAttribute('aria-current', 'date');
+      control.setAttribute('aria-pressed', String(panel.dataset.selected === key));
+      control.setAttribute('aria-label', `${calendarDay.format(date)}, открытых заданий — ${count}`);
+      cells.append(control);
+      date.setUTCDate(date.getUTCDate() + 1);
+    }
+  }
+  controls.append(month, navigate('Предыдущий месяц', -1), navigate('Следующий месяц', 1));
+  panel.append(controls, cells);
+  draw();
+  return panel;
 }
 
 function weekChart(items, selectDay) {
@@ -495,18 +589,35 @@ function weekChart(items, selectDay) {
   caption.append(element('h2', '', 'Дедлайны на неделю'), element('span', 'chart-range',
     `${calendarDay.format(start)} — ${calendarDay.format(days[6].date)} · МСК`));
   const bars = element('div', 'week-bars');
-  const reset = button('Показать все задания', () => choose(null), 'chart-reset');
+  const reset = button('Сбросить дату', () => choose(null), 'chart-reset');
   reset.hidden = true;
+  const calendar = monthCalendar(counts, start, choose);
+  const toggle = button('', () => {
+    toggle.setAttribute('aria-expanded', String(calendar.classList.toggle('expanded')));
+  }, 'calendar-toggle');
+  toggle.append(icon('today'));
+  toggle.setAttribute('aria-controls', calendar.id);
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-label', 'Календарь на месяц');
+  caption.append(toggle);
   let selected = null;
   function choose(key) {
     selected = selected === key ? null : key;
-    for (const control of bars.children) control.setAttribute('aria-pressed', String(control.dataset.day === selected));
+    calendar.dataset.selected = selected || '';
+    for (const control of [...bars.children, ...calendar.querySelectorAll('[data-day]')]) {
+      control.setAttribute('aria-pressed', String(control.dataset.day === selected));
+    }
+    if (!selected && document.activeElement === reset) {
+      const fallback = toggle.offsetWidth ? toggle : calendar.querySelector(':enabled');
+      (bars.querySelector(':enabled') || fallback).focus();
+    }
     reset.hidden = !selected;
     selectDay(selected);
   }
   for (const { key, date, count } of days) {
     const control = button('', () => choose(key), 'chart-day');
     control.dataset.day = key;
+    if (date.getTime() === start.getTime()) control.setAttribute('aria-current', 'date');
     control.disabled = count === 0;
     control.setAttribute('aria-pressed', 'false');
     const dayText = calendarDay.format(date);
@@ -514,24 +625,122 @@ function weekChart(items, selectDay) {
     const track = element('span', 'week-track');
     const fill = element('span', 'week-fill');
     fill.style.height = `${100 * count / peak}%`;
+    fill.append(element('span', 'week-count', String(count)));
     track.append(fill);
-    control.append(element('span', 'week-count', String(count)), track, element('span', 'weekday', weekday.format(date)),
+    control.append(track, element('span', 'weekday', weekday.format(date)),
       element('span', 'day-number', String(date.getUTCDate())));
     bars.append(control);
   }
   figure.append(caption, bars, reset);
-  return figure;
+  return { figure, calendar };
 }
 
-function showToday({ group, items, changes }) {
-  heading('Сегодня', group);
-  const actions = element('div', 'student-actions today-actions');
-  actions.append(button('Добавить задание', () => openTab('inbox'), 'primary'),
-    button('Есть 40 минут', () => openTab('assistant', null, 'Что можно сделать за 40 минут?')),
-    button('План на неделю', () => showPlan()), button('Начать подготовку', () => openTab('tutor')));
+function todayActions() {
+  const actions = element('section', 'today-actions');
+  actions.append(element('h2', '', 'Быстрые действия'));
+  for (const [label, symbol, action] of [
+    ['Есть 40 минут', 'bolt', () => openTab('assistant', null, 'Что можно сделать за 40 минут?')],
+    ['План на неделю', 'today', showPlan],
+    ['Начать подготовку', 'cap', () => openTab('tutor')],
+  ]) {
+    const control = button(label, action, 'jelly quick-action');
+    control.prepend(icon(symbol));
+    control.append(icon('arrow'));
+    actions.append(control);
+  }
+  return actions;
+}
+
+function taskHeader(item) {
+  const row = element('div', 'task-head');
+  const symbol = ['cpp', 'python', 'algorithms', 'software'].includes(item.course) ? 'code' :
+    ['calculus', 'discrete', 'linear', 'algebra'].includes(item.course) ? 'function' : 'book';
+  const tile = element('span', 'subject-icon ' + symbol);
+  tile.append(icon(symbol));
+  const description = element('div', 'task-details');
+  description.append(element('p', 'subject', item.subject), element('h2', '', item.title));
+  const deadline = element('p', 'deadline', item.deadline_label);
+  deadline.prepend(icon('clock'));
+  row.append(tile, description, deadline);
+  return row;
+}
+
+function subjectChoices(items, onSelect) {
+  const panel = element('details', 'subject-choices student-group');
+  const desktop = window.matchMedia('(min-width: 1000px)');
+  panel.open = desktop.matches;
+  desktop.addEventListener('change', event => { panel.open = event.matches; }, { signal: request.signal });
+  panel.append(element('summary', '', 'Предметы'));
+  const counts = new Map();
+  for (const { subject } of items) counts.set(subject, (counts.get(subject) || 0) + 1);
+  const all = button('Все предметы', () => select(all, null));
+  all.prepend(icon('book'));
+  all.append(element('span', '', items.length));
+  const initial = counts.has(routeParams.subjectName) ? routeParams.subjectName : null;
+  all.setAttribute('aria-pressed', String(!initial));
+  panel.append(all);
+  function select(control, name) {
+    panel.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
+    control.setAttribute('aria-pressed', 'true');
+    onSelect(name);
+  }
+  for (const [name, count] of counts) {
+    const choice = button(name, () => {
+      if (choice.getAttribute('aria-pressed') === 'true') select(all, null);
+      else select(choice, name);
+    });
+    choice.prepend(icon('folder'));
+    choice.append(element('span', '', count));
+    choice.setAttribute('aria-pressed', String(initial === name));
+    panel.append(choice);
+  }
+  return panel;
+}
+
+function showToday({ group, items, changes, active }) {
+  studio.setTimer(active);
+  const sessionItem = items.find(item => item.id === active?.item_id);
+  const openTimer = () => studio.go('focus', { itemId: active.item_id });
+  const row = heading('Сегодня', group);
+  row.classList.add('today-heading');
+  const date = new Intl.DateTimeFormat('ru-RU', {
+    weekday: 'long', month: 'long', day: 'numeric', timeZone: 'Europe/Moscow',
+  });
+  const add = button('Добавить задание', () => openTab('inbox'), 'primary jelly');
+  add.prepend(icon('plus'));
+  row.querySelector('h1').after(element('p', 'today-date', date.format(new Date())));
+  row.append(add);
+  const dashboard = element('div', 'dashboard');
+  const sidebar = element('aside', 'sidebar');
+  const tools = element('aside', 'tools');
+  const overview = element('section', 'overview');
+  const agenda = element('div', 'agenda');
   const groups = element('div', 'agenda-groups');
   let day = null;
   let bucket = null;
+  let selectedSubject = items.some(item => item.subject === routeParams.subjectName) ? routeParams.subjectName : null;
+  const { figure, calendar } = weekChart(items, selected => {
+    day = selected;
+    filterTasks();
+  });
+  overview.append(row);
+  if (sessionItem) {
+    const timer = button('', openTimer, 'studio-resume');
+    timer.append(icon(active.running ? 'focus' : 'pause'),
+      element('span', '', (active.running ? 'В работе' : 'На паузе') + ' · ' + sessionItem.title), icon('arrow'));
+    overview.append(timer);
+  }
+  overview.append(figure);
+  if (items.length) sidebar.append(subjectChoices(items, selected => {
+    selectedSubject = selected;
+    routeParams = { subjectName: selected };
+    if (selected) studio.remember('today', routeParams, selected);
+    else studio.entered('today');
+    filterTasks();
+  }));
+  tools.append(calendar, todayActions());
+  dashboard.append(overview, sidebar, tools, agenda);
+  content.append(dashboard);
   const counts = new Map(Object.keys(agendaBuckets).map(key => [key, 0]));
   for (const item of items) counts.set(item.bucket, (counts.get(item.bucket) ?? 0) + 1);
   const rows = Object.entries(agendaBuckets).flatMap(([key, label]) => {
@@ -547,24 +756,23 @@ function showToday({ group, items, changes }) {
     for (const block of groups.children) {
       const cards = block.querySelectorAll('.agenda-card');
       for (const card of cards) {
-        card.hidden = Boolean((day && card.dataset.day !== day) || (bucket && block.dataset.bucket !== bucket));
+        card.hidden = Boolean((day && card.dataset.day !== day) || (bucket && block.dataset.bucket !== bucket) ||
+          (selectedSubject && card.dataset.subject !== selectedSubject));
       }
       const visible = block.querySelectorAll('.agenda-card:not([hidden])').length;
       matching += visible;
       block.hidden = !visible;
       block.querySelector('summary').textContent = `${block.dataset.label} · ${visible}`;
-      if ((day || bucket) && visible) block.open = true;
+      if ((day || bucket || selectedSubject) && visible) block.open = true;
     }
-    filterStatus.hidden = !day && !bucket;
-    filterStatus.textContent = matching ? `Заданий по фильтру: ${matching}` : 'По выбранным фильтрам заданий нет.';
+    filterStatus.hidden = !day && !bucket && !selectedSubject;
+    const filters = [selectedSubject, day && displayDate(day), agendaBuckets[bucket]].filter(Boolean).join(' · ');
+    filterStatus.textContent = filters + (matching ? ` · Заданий по фильтру: ${matching}` : ' · Заданий нет');
   }
-  if (items.length) content.append(weekChart(items, selected => {
-    day = selected;
-    filterTasks();
-  }));
-  content.append(actions);
   if (rows.length) {
     const chart = chartCard('Статусы заданий');
+    chart.classList.add('status-chart');
+    chart.querySelector('h2').prepend(icon('pie'));
     const reset = button('Сбросить статус', () => selectBucket(null), 'chart-status-reset');
     reset.hidden = true;
     const bars = chartBars(rows, items.length, key => selectBucket(bucket === key ? null : key));
@@ -578,10 +786,13 @@ function showToday({ group, items, changes }) {
       filterTasks();
     }
     chart.append(bars, reset);
-    content.append(chart, filterStatus);
+    sidebar.append(chart);
+    agenda.append(filterStatus);
   }
   const settings = element('details', 'student-group');
-  settings.append(element('summary', '', 'Сводка и напоминания'));
+  const summary = element('summary', '', 'Сводка и напоминания');
+  summary.prepend(icon('bell'));
+  settings.append(summary);
   settings.addEventListener('toggle', async () => {
     if (!settings.open || settings.querySelector('form')) return;
     const form = element('form', 'card student-form');
@@ -603,7 +814,8 @@ function showToday({ group, items, changes }) {
       form.replaceWith(element('p', 'student-message', error.message));
     }
   });
-  if (!items.length) notice('Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.');
+  if (!items.length) agenda.append(element('p', 'notice',
+    'Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.'));
   for (const [key, label] of Object.entries(agendaBuckets)) {
     const tasks = items.filter((item) => item.bucket === key);
     if (!tasks.length) continue;
@@ -616,8 +828,8 @@ function showToday({ group, items, changes }) {
     for (const item of tasks) {
       const card = element('li', 'card agenda-card');
       card.dataset.day = dueDay(item) || '';
-      card.append(element('p', 'subject', item.subject), element('h2', '', item.title),
-        element('p', 'deadline', item.deadline_label));
+      card.dataset.subject = item.subject;
+      card.append(taskHeader(item));
       if (item.last_success) card.append(element('p', 'subject',
         `${item.update_failed ? 'Сбой обновления. Последние данные' : 'Проверено'} · ${moscowTime.format(new Date(item.last_success))}`));
       if (item.deadline_conflict) {
@@ -640,13 +852,16 @@ function showToday({ group, items, changes }) {
           }));
         }
       } else if (item.source_conflict) card.append(element('p', 'student-message', 'Источник обновился после твоего уточнения.'));
-      if (item.requirements) card.append(element('p', 'student-text', item.requirements));
+      if (item.requirements) card.append(renderMathText(element('p', 'student-text'), item.requirements));
       const link = sourceLink(item.url, item.title);
-      if (link) card.append(link);
-      const controls = element('div', 'student-actions');
+      const controls = element('div', 'student-actions task-actions');
       const status = element('p', 'student-message');
       status.setAttribute('role', 'status');
       controls.append(button(item.completed_at ? 'Открыть снова' : 'Выполнено', async (event) => {
+        if (item === sessionItem && !item.completed_at) {
+          studio.notify('Сначала заверши таймер, чтобы сохранить время.');
+          return openTimer();
+        }
         event.currentTarget.disabled = true;
         const control = event.currentTarget;
         try {
@@ -658,14 +873,32 @@ function showToday({ group, items, changes }) {
         }
       }), button('Уточнить', () => openTab('inbox', item)),
       button('Почему такой срок?', () => openTab('assistant', item, 'Почему у задания такой срок?')));
+      controls.children[0].prepend(icon('done'));
+      controls.children[1].prepend(icon('edit'));
+      controls.children[2].prepend(icon('chat'));
+      if (!item.completed_at || item === sessionItem) {
+        const label = item === sessionItem ? 'К таймеру' : sessionItem ? 'Открыть задание' : 'Начать работу';
+        const start = button(label, () => studio.go('focus', { itemId: item.id, start: !sessionItem }), 'studio-start jelly');
+        start.prepend(icon(sessionItem ? 'focus' : 'play'));
+        controls.prepend(start);
+      }
+      if (link) controls.append(link);
       card.append(controls, status);
       list.append(card);
     }
     block.append(list);
     groups.append(block);
   }
-  content.append(groups, settings);
-  if (changes.length) content.append(element('h2', '', 'Последние изменения'), changeList(changes));
+  tools.append(settings);
+  agenda.append(groups);
+  if (selectedSubject) {
+    studio.remember('today', { subjectName: selectedSubject }, selectedSubject);
+    filterTasks();
+  }
+  if (changes.length) agenda.append(element('h2', '', 'Последние изменения'), changeList(changes));
+  const feed = button('Центр изменений', () => studio.go('changes'), 'studio-shortcut');
+  feed.prepend(icon('history'));
+  agenda.append(feed);
 }
 
 function showPlan() {
@@ -674,8 +907,13 @@ function showPlan() {
   dialog = element('dialog', 'card student-plan');
   dialog.setAttribute('aria-label', 'План на неделю');
   const form = element('form', 'student-form');
-  form.append(element('h2', '', 'План на неделю'), element('p', 'subject',
-    'Добавь свободные окна на ближайшие семь дней. Время московское.'));
+  const schedule = button('Подобрать окна в расписании', () => {
+    dialog.close();
+    studio.go('schedule', { autoPlan: true });
+  }, 'primary jelly');
+  schedule.prepend(icon('calendar'));
+  form.append(element('h2', '', 'План на неделю'), schedule, element('p', 'subject',
+    'Автоподбор учитывает пары, дорогу и личные планы. Или укажи свободные окна вручную на ближайшие семь дней. Время московское.'));
   const fields = element('div', 'student-form');
   const windows = [];
   const addWindow = () => {
@@ -786,7 +1024,7 @@ function showInbox({ items, ai_enabled, spend }) {
   for (const item of items) {
     const review = element('form', 'card student-form');
     review.append(element('h2', '', item.target_id ? 'Предложено уточнение' : 'Предложено задание'),
-      element('blockquote', 'student-text', item.evidence));
+      renderMathText(element('blockquote', 'student-text'), item.evidence));
     const source = sourceLink(item.fields.url, item.fields.title || 'Объявление');
     if (source) review.append(source);
     const edits = {};
@@ -838,15 +1076,25 @@ function addPdfPreview(form, text) {
 
 function renderAnswer(container, result) {
   const body = element('div', 'answer-markdown');
-  if (result.answer_html) body.innerHTML = result.answer_html;
-  else {
+  // Markdown can consume LaTeX escapes and underscores. The API returns raw
+  // text and either a plain paragraph with line breaks or a Markdown result.
+  // Rebuild rich answers from the original text with the same safe renderer
+  // as the reader. A plain answer must not turn into Markdown links.
+  if (result.answer && result.answer_html && !/^<p>(?:[^<]|<br>)*<\/p>$/.test(result.answer_html)) {
+    renderMarkup(body, result.answer);
+  } else {
+    let text = result.answer;
+    if (!text && result.answer_html) {
+      // Older responses may contain only HTML. Keep their text, never insert
+      // the parsed nodes into the document.
+      const source = document.createElement('template');
+      source.innerHTML = result.answer_html;
+      for (const tag of source.content.querySelectorAll('script,style')) tag.remove();
+      for (const tag of source.content.querySelectorAll('p,br,li,tr')) tag.after('\n');
+      text = source.content.textContent.trimEnd();
+    }
     body.classList.add('student-text');
-    body.textContent = result.answer;
-  }
-  for (const table of body.querySelectorAll('table')) {
-    const scroll = element('div', 'answer-table');
-    table.before(scroll);
-    scroll.append(table);
+    renderMathText(body, text);
   }
   container.replaceChildren(body);
 }
@@ -872,14 +1120,14 @@ function materialResult(source) {
   return expandableResult('Открыть материал «' + source.title + '»', async () => {
     const item = await api('/api/materials/' + encodeURIComponent(source.material_id));
     const meta = item.subject + (item.page ? ' · стр. ' + item.page : '');
-    const nodes = [element('p', 'subject', meta), element('p', 'student-text', item.body)];
+    const nodes = [element('p', 'subject', meta), renderMathText(element('p', 'student-text'), item.body)];
     const link = sourceLink(item.url, 'Источник');
     if (link) nodes.push(link);
     return nodes;
   });
 }
 
-function documentLibrary(initialCourse) {
+function documentLibrary(initialCourse, onChange) {
   return expandableResult('Файлы и ссылки', async () => {
     const [status, list] = await Promise.all([api('/api/hse/status'), api('/api/hse/documents')]);
     const upload = element('form', 'card student-form');
@@ -933,6 +1181,7 @@ function documentLibrary(initialCourse) {
             await api('/api/hse/documents/' + encodeURIComponent(doc.id) + '/forget', { body: {} });
             documents.delete(doc.id);
             draw();
+            onChange?.(null, doc);
           } catch (error) {
             remove.disabled = false;
             row.append(element('p', 'student-message', error.message));
@@ -949,8 +1198,11 @@ function documentLibrary(initialCourse) {
       if (Boolean(entry) === Boolean(url.value.trim())) throw new Error('Выбери один файл или укажи одну ссылку.');
       if (entry && entry.size > 16 * 1024 * 1024) throw new Error('Файл больше 16 МБ.');
       if (!entry && !folderFiles.options.length && /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(url.value.trim())) {
-        const listing = await api('/api/hse/drive/preview', {body: {url: url.value.trim()}});
+        const folder = url.value.trim();
+        const listing = await api('/api/hse/drive/preview', { body: { url: folder } });
+        if (url.value.trim() !== folder) return 'Ссылка изменилась. Открой новую папку.';
         for (const doc of listing.files) folderFiles.add(new Option(doc.title, doc.url));
+        if (!folderFiles.options.length) return 'В папке нет доступных файлов.';
         url.closest('label').after(folderChoice);
         folderFiles.focus();
         return (listing.partial ? 'Список неполный. ' : '') + 'Выбери файл из папки и нажми «Добавить в поиск».';
@@ -965,6 +1217,7 @@ function documentLibrary(initialCourse) {
       draw();
       url.value = file.value = name.value = '';
       clearFolder();
+      onChange?.(record);
       return 'Материал доступен в поиске. Страниц с текстом — ' + record.pages + '.';
     });
     return [upload, entries];
@@ -992,18 +1245,31 @@ function studyStatus() {
   });
 }
 
+function renderPassage(node, passage) {
+  if (/\.(?:cpp|h|py|csv|tsv)$/i.test(passage.filename || passage.title || '')) {
+    node.textContent = passage.text;
+    return node;
+  }
+  return renderMathText(node, passage.text);
+}
+
 function assistantAnswer(result) {
   const response = element('div', 'card student-answer');
   renderAnswer(response, result);
   for (const source of result.sources || []) {
     if (source.document_id && source.page) {
-      response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + source.title.split(' · ')[1], async () => {
+      const title = source.title?.split(' · ')[1] || source.filename || source.title || 'Документ';
+      response.append(expandableResult('Прочитать страницу ' + source.page + ' · ' + title, async () => {
         const query = new URLSearchParams({ page: source.page });
         if (source.filename) query.set('filename', source.filename);
         if (source.group) query.set('group', source.group);
         const data = await api('/api/hse/documents/' + encodeURIComponent(source.document_id) + '?' + query);
         const names = new Set(data.passages.map(row => row.filename));
-        const parts = data.passages.map(row => element('p', 'student-text', (names.size > 1 ? row.filename + '\n' : '') + row.text));
+        const parts = data.passages.map(row => {
+          const part = renderPassage(element('p', 'student-text'), row);
+          if (names.size > 1 && row.filename) part.prepend(row.filename + '\n');
+          return part;
+        });
         if (data.partial) parts.push(element('p', 'muted', 'Показано начало страницы. Полный текст смотри в оригинале.'));
         return parts;
       }));
@@ -1087,7 +1353,7 @@ function showAssistant() {
     sendChatTurn(turn);
   };
   for (const turn of turns) {
-    log.append(element('p', 'chat-question student-text', turn.body.question));
+    log.append(renderMathText(element('p', 'chat-question student-text'), turn.body.question));
     if (turn.result) {
       const response = assistantAnswer(turn.result);
       const choices = turn === last && chat.id && turn.result.choices;
@@ -1150,9 +1416,15 @@ function showAssistant() {
 
 function showTutor({ topics, ai_enabled }) {
   heading('Подготовка');
+  const paths = element('div', 'studio-grade-tools');
+  paths.append(button('Подготовка к экзамену', () => studio.go('exams'), 'primary'),
+    button('Граф знаний', () => studio.go('graph')));
+  content.append(paths);
   const form = element('form', 'card student-form');
   const course = input(form, 'Предмет', 'subject');
   const topic = input(form, 'Тема', 'topic');
+  course.value = routeParams.course || '';
+  topic.value = routeParams.topic || '';
   course.required = topic.required = true;
   const response = element('div', 'student-answer');
   response.setAttribute('aria-live', 'polite');
@@ -1198,7 +1470,7 @@ function showTutor({ topics, ai_enabled }) {
     card.append(expandableResult('Журнал попыток', async () => {
       const query = new URLSearchParams({ subject: entry.subject, topic: entry.topic });
       const { attempts } = await api('/api/tutor/attempts?' + query);
-      return attempts.map(attempt => element('p', 'student-text', [
+      return attempts.map(attempt => renderMathText(element('p', 'student-text'), [
         displayDate(attempt.tried_at), attempt.result === 'ready' ? 'Освоено' : 'Нужна практика',
         attempt.mistake, 'Повторить ' + displayDate(attempt.review_on),
       ].filter(Boolean).join(' · ')));
@@ -1211,8 +1483,11 @@ async function render(focus = false) {
   request?.abort();
   const current = new AbortController();
   request = current;
+  studio.entered(tab);
+  content.classList.toggle('studio-content', !!screens[tab]);
   for (const control of tabs) control.setAttribute('aria-pressed', String(control.dataset.tab === tab));
-  if (tab === 'grades' && subject) telegram?.BackButton?.show();
+  content.dataset.view = tab;
+  if (screens[tab] || (tab === 'grades' && subject)) telegram?.BackButton?.show();
   else telegram?.BackButton?.hide();
   content.replaceChildren();
   content.setAttribute('aria-busy', 'true');
@@ -1237,13 +1512,31 @@ async function render(focus = false) {
     }
     if (current !== request) return;
     content.replaceChildren();
-    if (tab === 'homework') showHomework(data);
+    if (screens[tab]) {
+      const root = element('section', 'studio-root');
+      const ctx = { ...studio, root, api, button, element, icon, params: routeParams,
+        signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate,
+        setDirty(value) { if (!current.signal.aborted) studio.setDirty(value); },
+        graphNeighbours, renderMarkup, renderMathText, renderPassage, addOfflineControls };
+      ctx.reviewAnswer = (...args) => reviewAnswer(ctx, ...args);
+      ctx.splitReader = (...args) => splitReader(ctx, ...args);
+      const loading = element('p', 'notice', 'Загрузка…');
+      content.append(loading, root);
+      await screens[tab](ctx);
+      loading.remove();
+      if (current !== request) return;
+      const title = root.querySelector('h1');
+      if (title) title.tabIndex = -1;
+    } else if (tab === 'homework') showHomework(data);
     else if (tab === 'today') showToday(data);
     else if (tab === 'inbox') showInbox(data);
     else if (tab === 'assistant') showAssistant();
     else if (tab === 'tutor') showTutor(data);
     else showGrades(data);
-    if (focus) content.querySelector('h1')?.focus();
+    if (focus && !content.contains(document.activeElement)) {
+      content.querySelector('h1')?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
   } catch (error) {
     if (current !== request) return;
     content.replaceChildren();
@@ -1256,6 +1549,8 @@ async function render(focus = false) {
         subject = section = null;
         render(true);
       });
+    } else if (screens[tab] && error.status) {
+      notice(error.message, 'Повторить', () => render());
     } else {
       notice('Локальный бот недоступен. Проверь, что бот и Cloudflare Tunnel запущены.', 'Повторить', () => render());
     }

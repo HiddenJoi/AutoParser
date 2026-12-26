@@ -86,6 +86,17 @@ class MiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(path + '/forget', headers=auth)).status, 200)
         self.assertEqual((await self.get(path, signed_data())).status, 404)
 
+    async def test_static_font_and_policy(self):
+        static = Path(__file__).resolve().parents[1] / 'miniapp' / 'public'
+        app = make_miniapp(self.db, self.sources, TOKEN, OWNER, ORIGIN, OWNER, static=static)
+        async with TestClient(TestServer(app)) as client:
+            page = await client.get('/')
+            self.assertIn("font-src 'self'", page.headers['Content-Security-Policy'])
+            font = await client.get('/SourceSans3.woff2')
+            self.assertEqual(font.status, 200)
+            self.assertEqual((await font.read())[:4], b'wOF2')
+            self.assertEqual((await client.get('/api/agenda')).status, 401)
+
     async def test_signed_owner_and_origin(self):
         valid = signed_data()
         invalid = [None, valid.replace('demo', 'tampered'), signed_data(age=3601), signed_data(age=-120),

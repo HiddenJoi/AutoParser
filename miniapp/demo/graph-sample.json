@@ -1,0 +1,393 @@
+{
+  "model": "intfloat/multilingual-e5-small",
+  "titles": {
+    "item:1": "Домашняя работа № 7. Пределы",
+    "item:2": "Лабораторная № 4. Стек и очередь",
+    "item:3": "Эссе о городах будущего",
+    "item:4": "Подготовиться к коллоквиуму",
+    "item:5": "Задачи на графы",
+    "item:6": "Разбор задач с семинара",
+    "item:7": "Тест по производным",
+    "item:8": "Устный зачёт",
+    "item:9": "Дополнительные задачи на матрицы",
+    "item:10": "Векторы и итераторы",
+    "item:11": "Тест по лексике",
+    "item:12": "Комбинаторика",
+    "topic:topic-limits": "Пределы",
+    "topic:topic-derivative": "Производная",
+    "topic:topic-pointer": "Указатели",
+    "topic:topic-stack": "Стек и очередь",
+    "document:doc-limits": "Лекция 7. Пределы последовательностей",
+    "document:doc-stack": "Стек, очередь и сложность операций",
+    "document:doc-derivative": "Касательная к графику функции",
+    "document:doc-graph": "Dijkstra’s algorithm and shortest paths",
+    "material:mat-1": "Определители и обратные матрицы",
+    "material:mat-2": "Работа с указателями",
+    "material:mat-3": "Замечательные пределы",
+    "material:mat-4": "Academic writing",
+    "note:note-1": "Как доказать предел",
+    "note:note-2": "Очередь на двух стеках",
+    "note:note-3": "Алгоритм Дейкстры"
+  },
+  "tags": [
+    {
+      "kind": "item",
+      "id": "1",
+      "tag": "пределы",
+      "key": "6e3ce3cf09eb4faa00c58d0495bc356e"
+    },
+    {
+      "kind": "item",
+      "id": "2",
+      "tag": "стек и очередь",
+      "key": "1a2874890a93c03f541d66c7aca9a344"
+    },
+    {
+      "kind": "item",
+      "id": "2",
+      "tag": "контейнеры STL",
+      "key": "9672b839334c0e24a2fe081e725944ba"
+    },
+    {
+      "kind": "item",
+      "id": "3",
+      "tag": "эссе",
+      "key": "836c250c7fd0237f60debb74f3952c7f"
+    },
+    {
+      "kind": "item",
+      "id": "4",
+      "tag": "матрицы",
+      "key": "e43ffcec967218003ba49a9dc8f31f72"
+    },
+    {
+      "kind": "item",
+      "id": "4",
+      "tag": "собственные значения",
+      "key": "5d4db54cf532768b6dff78254747bfeb"
+    },
+    {
+      "kind": "item",
+      "id": "5",
+      "tag": "кратчайшие пути",
+      "key": "1315264754e7eb970b0e66f35ff70a2c"
+    },
+    {
+      "kind": "item",
+      "id": "5",
+      "tag": "графы",
+      "key": "58580e294dcf84c284afc447f8b750c0"
+    },
+    {
+      "kind": "item",
+      "id": "7",
+      "tag": "производные",
+      "key": "7391a2a989707b43bd7cb9cd57455ce5"
+    },
+    {
+      "kind": "item",
+      "id": "9",
+      "tag": "матрицы",
+      "key": "97f421eac0b1402b834873a5626b5128"
+    },
+    {
+      "kind": "item",
+      "id": "10",
+      "tag": "контейнеры STL",
+      "key": "18f208ceac69bcfd8618f21395203aaa"
+    },
+    {
+      "kind": "item",
+      "id": "12",
+      "tag": "комбинаторика",
+      "key": "a7629dae6d46c9e258585b0a36a69498"
+    },
+    {
+      "kind": "topic",
+      "id": "topic-limits",
+      "tag": "пределы",
+      "key": "3bb212282d26937ee378468428ef5dd4"
+    },
+    {
+      "kind": "topic",
+      "id": "topic-derivative",
+      "tag": "производные",
+      "key": "e9b1d6ee7c7190440c0ef0a640257301"
+    },
+    {
+      "kind": "topic",
+      "id": "topic-pointer",
+      "tag": "указатели",
+      "key": "2abcf32db9444cb073d9cf1e293ab9e9"
+    },
+    {
+      "kind": "topic",
+      "id": "topic-stack",
+      "tag": "стек и очередь",
+      "key": "646e531229b8cb5df19cdd4de82a1524"
+    },
+    {
+      "kind": "document",
+      "id": "doc-limits",
+      "tag": "пределы",
+      "key": "797aa999e5d24814f0d8ce08776929a5"
+    },
+    {
+      "kind": "document",
+      "id": "doc-stack",
+      "tag": "стек и очередь",
+      "key": "5f8d7443056c30c6e37da61370230d2c"
+    },
+    {
+      "kind": "document",
+      "id": "doc-stack",
+      "tag": "указатели",
+      "key": "72314f388f8429aad69dd6fa505f0ba4"
+    },
+    {
+      "kind": "document",
+      "id": "doc-derivative",
+      "tag": "производные",
+      "key": "7405f1b0148de26e84bb6a74a71c3d6d"
+    },
+    {
+      "kind": "document",
+      "id": "doc-derivative",
+      "tag": "пределы",
+      "key": "f9203e50c17a2f41f79a1aafca643eb6"
+    },
+    {
+      "kind": "document",
+      "id": "doc-graph",
+      "tag": "кратчайшие пути",
+      "key": "18dcac4221e2c117b95fe6f479a78399"
+    },
+    {
+      "kind": "material",
+      "id": "mat-1",
+      "tag": "матрицы",
+      "key": "1272e79055fb3bb3f04c8f0a15900b41"
+    },
+    {
+      "kind": "material",
+      "id": "mat-2",
+      "tag": "указатели",
+      "key": "0b3e3ebd485eb66ed4ec19aa52ebb34e"
+    },
+    {
+      "kind": "material",
+      "id": "mat-3",
+      "tag": "пределы",
+      "key": "b2e5ab232b508071da6938e1926920ba"
+    },
+    {
+      "kind": "material",
+      "id": "mat-4",
+      "tag": "эссе",
+      "key": "cbfe8b78a8d8f169b3450047fead9e90"
+    },
+    {
+      "kind": "note",
+      "id": "note-1",
+      "tag": "пределы",
+      "key": "21867a813a3eca8350461e11cabc030b"
+    },
+    {
+      "kind": "note",
+      "id": "note-2",
+      "tag": "стек и очередь",
+      "key": "220bab0cfbe36848478dfcece2b93b9e"
+    },
+    {
+      "kind": "note",
+      "id": "note-3",
+      "tag": "кратчайшие пути",
+      "key": "ecf674dd43c891b5cc8301ec7782a8dc"
+    },
+    {
+      "kind": "note",
+      "id": "note-3",
+      "tag": "графы",
+      "key": "a7bea86dd150e5caac05455b443a74c9"
+    }
+  ],
+  "edges": [
+    {
+      "from_kind": "item",
+      "from_id": "5",
+      "to_kind": "note",
+      "to_id": "note-3",
+      "tags": [
+        "графы",
+        "кратчайшие пути"
+      ],
+      "score": 0.9244,
+      "key": "6e5f55e11e5878c8e6fdfdf51a9247a3"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-stack",
+      "to_kind": "note",
+      "to_id": "note-2",
+      "tags": [
+        "стек и очередь"
+      ],
+      "score": 0.9169,
+      "key": "760e9da5bc467095487eab74187fd5b6"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-stack",
+      "to_kind": "item",
+      "to_id": "2",
+      "tags": [
+        "стек и очередь"
+      ],
+      "score": 0.9021,
+      "key": "e27b3420efc3c83e8c1511f928814f50"
+    },
+    {
+      "from_kind": "material",
+      "from_id": "mat-3",
+      "to_kind": "note",
+      "to_id": "note-1",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8902,
+      "key": "bed0f5b028f6a41983937eedd0804a81"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-limits",
+      "to_kind": "item",
+      "to_id": "1",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8685,
+      "key": "e026a92cb2dae8860c2288ad54398adc"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-derivative",
+      "to_kind": "topic",
+      "to_id": "topic-derivative",
+      "tags": [
+        "производные"
+      ],
+      "score": 0.8511,
+      "key": "94a0c40b0d4052f5e0a353a0abd5a361"
+    },
+    {
+      "from_kind": "item",
+      "from_id": "4",
+      "to_kind": "item",
+      "to_id": "9",
+      "tags": [
+        "матрицы"
+      ],
+      "score": 0.881,
+      "key": "703a462172a60a1e9f4da6cac99c02d0"
+    },
+    {
+      "from_kind": "item",
+      "from_id": "9",
+      "to_kind": "material",
+      "to_id": "mat-1",
+      "tags": [
+        "матрицы"
+      ],
+      "score": 0.8701,
+      "key": "aa00fae03ea992287d0dbc9b890cd657"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-graph",
+      "to_kind": "item",
+      "to_id": "5",
+      "tags": [
+        "кратчайшие пути"
+      ],
+      "score": 0.8408,
+      "key": "da706b4df10469f4b2ff6007d83fab93"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-derivative",
+      "to_kind": "note",
+      "to_id": "note-1",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8616,
+      "key": "e1d73fb49a163f3f7be30b983bb5349a"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-derivative",
+      "to_kind": "material",
+      "to_id": "mat-3",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8635,
+      "key": "4ca2ad88fd406825b8d3770cbed51371"
+    },
+    {
+      "from_kind": "item",
+      "from_id": "4",
+      "to_kind": "material",
+      "to_id": "mat-1",
+      "tags": [
+        "матрицы"
+      ],
+      "score": 0.8689,
+      "key": "6617cc4056ffd7100b0361d500ad03fc"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-limits",
+      "to_kind": "material",
+      "to_id": "mat-3",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8516,
+      "key": "a0b6d60aa3bcbbba923fd89185c7dc1f"
+    },
+    {
+      "from_kind": "document",
+      "from_id": "doc-graph",
+      "to_kind": "note",
+      "to_id": "note-3",
+      "tags": [
+        "кратчайшие пути"
+      ],
+      "score": 0.8351,
+      "key": "4293bf99eaca42bdcf7465837344d90a"
+    },
+    {
+      "from_kind": "note",
+      "from_id": "note-1",
+      "to_kind": "topic",
+      "to_id": "topic-limits",
+      "tags": [
+        "пределы"
+      ],
+      "score": 0.8156,
+      "key": "73bd40a0d75ed51c9e1a539ff648e679"
+    },
+    {
+      "from_kind": "item",
+      "from_id": "3",
+      "to_kind": "material",
+      "to_id": "mat-4",
+      "tags": [
+        "эссе"
+      ],
+      "score": 0.797,
+      "key": "fb74f2b5ba67ccd04c5037e24d16d78a"
+    }
+  ]
+}

@@ -4,8 +4,13 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements.txt requirements-neural.txt /app/
 ARG LOCAL_SEARCH=0
+ARG INSTALL_NEURAL=0
 RUN pip install --no-cache-dir -r requirements.txt \
-    && if [ "$LOCAL_SEARCH" = 1 ]; then pip install --no-cache-dir -r requirements-neural.txt; fi \
+    && if [ "$LOCAL_SEARCH" = "1" ] || [ "$INSTALL_NEURAL" = "1" ]; then \
+         apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 \
+         && pip install --no-cache-dir -r requirements-neural.txt \
+         && python -c "import numpy, onnxruntime, tokenizers"; \
+       fi \
     && useradd --uid 10001 --no-create-home parser \
     && mkdir /data \
     && chown parser:parser /data

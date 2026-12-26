@@ -266,7 +266,7 @@ function archive(now) {
   };
 }
 
-function download(blob, filename) {
+export function download(blob, filename) {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
   try {

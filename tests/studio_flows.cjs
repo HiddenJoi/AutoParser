@@ -1,6 +1,7 @@
 // Real signed Telegram fixture → aiohttp → SQLite → same-origin Mini App.
 // Set PYTHON to the project's Python. Set HSE_MODEL_DIR for live local E5 checks.
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -145,6 +146,31 @@ async function run() {
     await selector.locator('option').filter({ hasText: 'Критерий обратимости' }).waitFor({state:'attached',timeout:40000});
     await selector.selectOption({label:'Критерий обратимости'});
     await page.getByText(/Ближайшее повторение/).waitFor();
+    // A card already graded for tomorrow still belongs in the downloaded deck.
+    const anki = btn('Скачать для Anki · 1');
+    await anki.waitFor();
+    const selected = await selector.inputValue();
+    assert.match(selected, /^material:.+/);
+    // An unexpected JSON response must not be saved as a broken .apkg file.
+    await page.route('**/api/study-digest/anki', route => route.fulfill({ json: {} }), { times: 1 });
+    await anki.click();
+    await page.getByText('Сервер не вернул файл. Попробуй снова.').waitFor();
+    assert.equal(await selector.inputValue(), selected);
+    const [download, request] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForRequest(r => r.url().endsWith('/api/study-digest/anki')),
+      anki.click(),
+    ]);
+    assert.deepEqual(request.postDataJSON(), { course: '', source: selected });
+    assert.equal(await page.locator('.lr-flash .lr-error:visible').count(), 0);
+    assert.equal(download.suggestedFilename(), 'AutoParser.apkg');
+    const packageData = await fs.readFile(await download.path());
+    await download.delete();
+    assert.equal(packageData.readUInt32LE(0), 0x04034b50);
+    assert(packageData.includes(Buffer.from('collection.anki2')));
+    await page.setViewportSize({ width: 360, height: 760 });
+    assert(await page.locator('.lr-flash').evaluate(d => d.scrollWidth <= d.clientWidth));
+    await page.setViewportSize({ width: 1280, height: 900 });
     await btn('Закрыть').click();
     await btn('Все узлы').click();
     await page.locator('.lr-expand[aria-pressed=true]').waitFor();
@@ -180,7 +206,7 @@ async function run() {
     assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
     assert.deepEqual(errors, []);
     console.log('Passed real Mini App routes, timer, notes, links, Markdown/LaTeX, search, graph (E5=' + neural +
-      '), review, navigation, narrow layout, CSP.');
+      '), review, Anki download, navigation, narrow layout, CSP.');
   } catch (error) {
     if (page) console.error('Screen:', (await page.locator('body').innerText()).slice(0, 850), errors.slice(0, 8));
     throw error;

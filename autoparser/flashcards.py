@@ -1,8 +1,10 @@
 """Owner-scoped study intervals. The database never duplicates the source text."""
+import asyncio
 from datetime import datetime, timedelta
 
 from aiohttp import web
 
+from .anki_export import anki_package
 from .model import SourceError, now_moscow
 from .study_digest import add_digest_routes, source_version
 
@@ -87,4 +89,29 @@ def add_flashcard_routes(app, database, owner_id, json_object, *, ai=None):
         digest.review_writes += 1
         return web.json_response(result)
 
+    async def export_anki(request):
+        data = await json_object(request)
+        if data.keys() != {'course', 'source'} or not all(isinstance(v, str) for v in data.values()):
+            raise SourceError('Проверь предмет и источник карточек.')
+        course, source = data['course'], data['source']
+
+        async def selected():
+            payload = await digest.payload()
+            if payload['pending']:
+                raise web.HTTPConflict(reason='Карточки обновляются. Дождись окончания разбора и повтори экспорт.')
+            return [note for note in payload['notes'] if note['cards']
+                    and (not course or course == note['course'])
+                    and (not source or source == f"{note['source_kind']}:{note['source_id']}")]
+
+        notes = await selected()
+        if not notes:
+            raise SourceError('Нет доступных карточек для экспорта.')
+        package = await asyncio.to_thread(anki_package, notes)
+        # A document can be edited or access revoked while the archive is built.
+        if notes != await selected():
+            raise web.HTTPConflict(reason='Набор карточек изменился. Проверь выбор и повтори экспорт.')
+        return web.Response(body=package, content_type='application/octet-stream',
+                            headers={'Content-Disposition': 'attachment; filename="AutoParser.apkg"'})
+
     app.router.add_post('/api/study-digest/review', review)
+    app.router.add_post('/api/study-digest/anki', export_anki)

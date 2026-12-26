@@ -432,6 +432,12 @@ async function api(path, options = {}) {
     headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
     method: body ? 'POST' : 'GET', body: body && (pdf || binary ? body : JSON.stringify(body)),
   });
+  if (response.ok && options.download) {
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+      throw new Error('Сервер не вернул файл. Попробуй снова.');
+    }
+    return response.blob();
+  }
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(result.error || 'Запрос не выполнен. Попробуй снова.');
@@ -1612,7 +1618,7 @@ async function render(focus = false) {
     content.replaceChildren();
     if (screens[tab]) {
       const root = element('section', 'studio-root');
-      const ctx = { ...studio, root, api, button, element, icon, params: routeParams,
+      const ctx = { ...studio, root, api, button, element, icon, preview, params: routeParams,
         signal: current.signal, sourceLink, documentLibrary, renderAnswer, displayDate, localAnalysis, localModel,
         setDirty(value) { if (!current.signal.aborted) studio.setDirty(value); },
         graphNeighbours, renderMarkup, renderMathText, renderPassage, addOfflineControls };

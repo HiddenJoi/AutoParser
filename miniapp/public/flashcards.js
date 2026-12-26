@@ -1,7 +1,9 @@
+import { download } from './obsidian.js';
+
 // One poller for both the notes graph and the review dialog. Nothing personal is written to browser storage.
 export function studyDeck(ctx, ui, courses, changed) {
   const { signal, go } = ctx;
-  const { group, row, split, action, el, muted, api, modal, choice, options } = ui;
+  const { group, split, action, el, muted, api, modal, choice, options } = ui;
   let notes = [], model = '', message = '', pending = true, failure = '', timeOffset = 0;
   let loading = false, listener, timer;
   const now = () => Date.now() + timeOffset;
@@ -44,11 +46,35 @@ export function studyDeck(ctx, ui, courses, changed) {
     const counts = group('deck-counts');
     const stage = group('flash-stage');
     const foot = muted('');
+    const anki = ctx.button('Скачать для Anki', exportAnki);
+    anki.title = 'Скачать все выбранные карточки в .apkg, включая пройденные';
+    const exportError = el('p', 'lr-error');
+    exportError.setAttribute('role', 'alert');
     stage.setAttribute('aria-live', 'polite');
-    const dlg = modal('Флэш-карточки', [group('flash-filters', subject, picker), counts, stage, foot]);
+    const dlg = modal('Флэш-карточки', [group('flash-filters', subject, picker), counts, stage,
+      ctx.preview ? foot : split(foot, anki), exportError]);
     dlg.classList.add('lr-flash');
     let current, revealed = false, busy = false, wake, answered = 0, selected = source, focusCard = true;
+    async function exportAnki() {
+      if (busy || pending || failure || signal.aborted) return;
+      busy = subject.disabled = picker.disabled = anki.disabled = true;
+      anki.textContent = 'Готовим файл…';
+      exportError.textContent = '';
+      try {
+        const body = { course: subject.value, source: selected };
+        const blob = await ctx.api('/api/study-digest/anki', { body, download: true, signal });
+        if (dlg.open && !signal.aborted) download(blob, 'AutoParser.apkg');
+      } catch (error) {
+        if (!dlg.open || signal.aborted) return;
+        exportError.textContent = error.message || 'Не удалось скачать колоду.';
+        if ([409, 422].includes(error.status)) await load();
+      } finally {
+        busy = subject.disabled = picker.disabled = false;
+        refresh();
+      }
+    }
     const choose = () => {
+      exportError.textContent = '';
       selected = picker.value;
       current = null;
       revealed = false;
@@ -68,6 +94,8 @@ export function studyDeck(ctx, ui, courses, changed) {
       options(picker, choices, selected);
       const cards = filtered.filter(note => !selected || ref(note) === selected)
         .flatMap(note => note.cards.map(card => ({ note, card })));
+      anki.disabled = pending || !!failure || !cards.length;
+      anki.textContent = 'Скачать для Anki' + (anki.disabled ? '' : ' · ' + cards.length);
       const due = cards.filter(entry => entry.card.due && Date.parse(entry.card.due) <= now())
         .sort((a,b) => Date.parse(a.card.due) - Date.parse(b.card.due));
       const fresh = cards.filter(entry => !entry.card.due);
@@ -126,7 +154,7 @@ export function studyDeck(ctx, ui, courses, changed) {
       ['Снова', 'Трудно', 'Хорошо', 'Легко'].forEach((label, i) => {
         const b = action(label, async () => {
           if (busy) return;
-          busy = subject.disabled = picker.disabled = true;
+          busy = subject.disabled = picker.disabled = anki.disabled = true;
           for (const other of ratings.children) other.disabled = true;
           try {
             const result = await api('/api/study-digest/review',
@@ -152,7 +180,7 @@ export function studyDeck(ctx, ui, courses, changed) {
       stage.append(ratings);
     }
     function shortcut(event) {
-      if (!dlg.open || event.target.closest('select, input, textarea') || event.repeat ||
+      if (!dlg.open || event.target === anki || event.target.closest('select, input, textarea') || event.repeat ||
           event.altKey || event.ctrlKey || event.metaKey) return;
       const button = event.code === 'Space' ? stage.querySelector('[data-flip]') :
         /^[1-4]$/.test(event.key) ? stage.querySelector('.lr-ratings')?.children[Number(event.key) - 1] : null;

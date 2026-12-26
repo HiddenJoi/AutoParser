@@ -67,10 +67,14 @@ async function exercise(browser, url, live) {
     if (live) {
       assert.equal(await label('Тег ИИ').inputValue(), 'кратчайшие пути');
       assert.equal(await page.locator('.lr-inspector h2').textContent(), 'Кратчайшие пути по Дейкстре');
+      await button('Настройки графа').click();
       await label('Тег ИИ').selectOption('');
     }
-    assert(await page.locator('.lr-edge.lr-inferred').count() > 0);
+    const map = page.locator('.lr-map canvas');
+    assert(Number(await map.getAttribute('data-inferred')) > 0);
+    assert.equal(Number(await map.getAttribute('data-nodes')), 28);
     await label('Поиск по графу').fill('Кратчайшие пути по Дейкстре');
+    await button('Список узлов').click();
     await page.locator('.lr-result').filter({ hasText: 'Кратчайшие пути по Дейкстре' }).click();
     if (live) {
       await button('Скрыть тег кратчайшие пути').waitFor();
@@ -130,7 +134,8 @@ async function exercise(browser, url, live) {
       await page.locator('.lr-ai').filter({ hasText: 'Тегов' }).waitFor({ timeout: 30000 });
       assert.equal(await label('Тег ИИ').inputValue(), 'закон ома');
       assert.equal(await page.locator('.lr-result').count(), 2);
-      assert.equal(await page.locator('.lr-edge.lr-inferred').count(), 1);
+      assert.equal(Number(await map.getAttribute('data-inferred')), 1);
+      await button('Список узлов').click();
       await page.locator('.lr-result').filter({ hasText: 'Закон Ома' }).click();
       await page.locator('.lr-inspector').getByText('Ohm’s law', { exact: true }).waitFor();
     }

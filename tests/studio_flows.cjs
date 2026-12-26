@@ -123,6 +123,7 @@ async function run() {
     if (neural) {
       assert(graphs[0].tags.some(t => t.kind === 'note' && t.tag === 'пределы'));
       assert(graphs[0].edges.length > 0);
+      await btn('Свойства узла').click();
       await page.locator('[aria-label^="Скрыть тег"]').first().click();
       await page.getByRole('button', {name:'Скрытые · 1'}).waitFor();
       await page.reload();

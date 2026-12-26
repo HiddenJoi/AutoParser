@@ -27,7 +27,7 @@ MENU_LABEL = 'Открыть Mini App'
 STATIC_PATHS = (
     '/', '/index.html', '/app.js', '/style.css', '/config.js', '/SourceSans3.woff2', '/SourceSans3-LICENSE.txt',
     '/studio.js', '/studio.css', '/desk.js', '/desk.css', '/focus.js', '/markup.js',
-    '/schedule.js', '/schedule.css', '/learning.js', '/learning.css', '/performance.js', '/performance.css',
+    '/schedule.js', '/schedule.css', '/learning.js', '/learning.css', '/graph.js', '/performance.js', '/performance.css',
     '/changes.js', '/changes.css', '/offline', '/offline.html', '/offline.js', '/offline-sw.js', '/offline.css',
     '/marked.min.js', '/marked-LICENSE.txt', '/katex.min.js', '/katex-LICENSE.txt',
 )

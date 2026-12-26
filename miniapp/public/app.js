@@ -25,7 +25,7 @@ const agendaBuckets = {
   overdue: 'Просрочено', today: 'На сегодня', upcoming: 'Предстоит', undated: 'Без срока', done: 'Выполнено',
 };
 
-let tab = 'today';
+let tab = document.documentElement.dataset.preview === 'graph' ? 'graph' : 'today';
 let subject = null;
 let section = null;
 let subjectFilter = '';

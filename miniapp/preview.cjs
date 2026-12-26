@@ -1,4 +1,5 @@
 // Run node miniapp/preview.cjs preview.html to build a standalone, offline mockup.
+// Add --graph after the filename to open directly on the knowledge graph.
 // This file stays outside public/. The sample data lives only in the open page.
 const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -194,6 +195,7 @@ if (process.argv[2] === '--graph-input') {
 }
 function inlineModule(source) {
   const exports = [];
+  source = source.replace(/^import .*? from '\.\/([\w-]+\.js)';/gm, (_, file) => inlineModule(asset(file)));
   const module = source.replace(/^export ((?:async )?function (\w+))/gm, (_, declaration, name) => {
     exports.push(name);
     return declaration;
@@ -214,7 +216,7 @@ const script = demos + asset('app.js').replace(/^import .*? from '\.\/([\w-]+\.j
 const font = readFileSync(join(__dirname, 'public', 'SourceSans3.woff2')).toString('base64');
 const inlineScript = source => source.replace(/<\/script/gi, '<\\/script');
 const page = asset('index.html')
-  .replace('<html lang="ru"', '<html lang="ru" data-preview')
+  .replace('<html lang="ru"', process.argv[3] === '--graph' ? '<html lang="ru" data-preview="graph"' : '<html lang="ru" data-preview')
   .replace('<title>AutoParser</title>', '<title>AutoParser · Интерактивный макет</title>')
   .replace(/<link rel="stylesheet" href="\.\/([\w-]+\.css)">/g, (_, file) =>
     (file === 'style.css' ? '<!-- ' + asset('SourceSans3-LICENSE.txt') + ' -->\n' : '') +

@@ -1,3 +1,5 @@
+import { graphScene } from './graph.js';
+
 // Personal learning workspace. All labels, task names, notes and model output are plain text.
 const lrKinds = { topic: 'Тема', item: 'Задание', material: 'Материал', document: 'Документ', note: 'Заметка' };
 const lrLevels = { new: 'Не изучено', practice: 'Повторить', ready: 'Знаю' };
@@ -127,219 +129,6 @@ function learningUI(ctx) {
     choice, modal, remove, level };
 }
 
-// A bounded neighbourhood keeps long documents discoverable without trying to label thousands of points at once.
-function graphScene(host, ui, onChoose, signal) {
-  const { tool, row, muted } = ui;
-  let nodes = [], edges = [], active, narrow, total = 0, position = { x: 0, y: 0, scale: 1 }, drag;
-  function svgNode(tag, attrs, text) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
-    if (text) svg.textContent = text;
-    return svg;
-  }
-  const graph = svgNode('svg', { role: 'group', 'aria-label': 'Карта связей', tabindex: '0' });
-  const scene = svgNode('g', {});
-  const caption = muted('');
-  graph.append(scene);
-  function transform() {
-    const { x, y, scale } = position;
-    scene.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + scale + ')');
-  }
-  function zoom(factor) {
-    const { width, height } = graph.viewBox.baseVal;
-    const scale = Math.max(.65, Math.min(2.6, position.scale * factor));
-    const ratio = scale / position.scale;
-    position.x = width / 2 + (position.x - width / 2) * ratio;
-    position.y = height / 2 + (position.y - height / 2) * ratio;
-    position.scale = scale;
-    transform();
-  }
-  function center() { position = { x: 0, y: 0, scale: 1 }; transform(); }
-  const tools = ui.split(caption, row(tool('−', 'Уменьшить', () => zoom(1 / 1.2)),
-    tool('+', 'Увеличить', () => zoom(1.2)), tool('⌖', 'Вернуть к центру', center)));
-  tools.classList.add('lr-map-tools');
-  host.append(tools, graph);
-  graph.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('[data-node]')) return;
-    drag = { startX: event.clientX, startY: event.clientY, x: position.x, y: position.y, id: event.pointerId };
-    graph.setPointerCapture(event.pointerId);
-  });
-  graph.addEventListener('pointermove', event => {
-    if (drag?.id !== event.pointerId) return;
-    const unit = graph.viewBox.baseVal.width / graph.getBoundingClientRect().width;
-    position.x = drag.x + (event.clientX - drag.startX) * unit;
-    position.y = drag.y + (event.clientY - drag.startY) * unit;
-    transform();
-  });
-  graph.addEventListener('lostpointercapture', () => { drag = null; });
-  graph.addEventListener('keydown', event => {
-    const directions = { ArrowLeft: [28, 0], ArrowRight: [-28, 0], ArrowUp: [0, 28], ArrowDown: [0, -28] };
-    const delta = directions[event.key];
-    if (event.key === '+' || event.key === '=') zoom(1.2);
-    else if (event.key === '-') zoom(1 / 1.2);
-    else if (event.key === 'Home') center();
-    else if (delta) {
-      position.x += delta[0];
-      position.y += delta[1];
-      transform();
-    } else return;
-    event.preventDefault();
-  });
-  function wrap(text, max) {
-    const words = text.replace(/\s+/g, ' ').trim();
-    if (words.length <= max) return [words];
-    const space = words.lastIndexOf(' ', max);
-    const split = space > 0 ? space : max;
-    const next = words.slice(split).trim();
-    return [words.slice(0, split), next.length > max ? next.slice(0, max - 1) + '…' : next];
-  }
-  // Use fixed, non-overlapping label cells. Choose a nearby free cell for each neighbour,
-  // heavily penalising lines through other nodes and keeping unrelated components together.
-  function layout(batch, slots) {
-    const placed = new Map();
-    const pending = slots.slice(1);
-    const neighbours = new Map(batch.map(entry => [nodeKey(entry), []]));
-    for (const edge of edges) {
-      neighbours.get(edge.a)?.push(edge.b);
-      neighbours.get(edge.b)?.push(edge.a);
-    }
-    const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-    function cost(slot, anchors) {
-      if (!anchors.length) return -Math.min(...[...placed.values()].map(point => distance(slot, point)));
-      let total = 0;
-      for (const anchor of anchors) {
-        const length = distance(anchor, slot);
-        total += length;
-        for (const point of placed.values()) {
-          if (point === anchor) continue;
-          if (distance(anchor, point) + distance(slot, point) < length + 22) total += 900;
-        }
-      }
-      return total;
-    }
-    for (const entry of batch) {
-      const key = nodeKey(entry);
-      if (!placed.size) { placed.set(key, slots[0]); continue; }
-      const anchors = neighbours.get(key).map(id => placed.get(id)).filter(Boolean);
-      const scores = pending.map(slot => cost(slot, anchors));
-      const best = scores.indexOf(Math.min(...scores));
-      placed.set(key, pending.splice(best, 1)[0]);
-    }
-    return placed;
-  }
-  // Keep the arc off unrelated nodes. A straight line passing behind a third
-  // marker would otherwise look like two different prerequisite relationships.
-  function connector(a, b, markers) {
-    const [x, y] = a, [u, v] = b;
-    const distance = Math.hypot(u - x, v - y);
-    const others = [...markers.values()].filter(point => point !== a && point !== b);
-    let best = Infinity, control;
-    for (const bend of [0, -56, 56, -104, 104, -168, 168]) {
-      const dx = (x + u) / 2 + bend * (y - v) / distance;
-      const dy = (y + v) / 2 + bend * (u - x) / distance;
-      let penalty = Math.abs(bend);
-      for (let i = 1; i < 32 && penalty < best; i++) {
-        const t = i / 32, s = 1 - t;
-        const px = s*s*x + 2*s*t*dx + t*t*u;
-        const py = s*s*y + 2*s*t*dy + t*t*v;
-        if (px < 8 || py < 8 || px > (narrow ? 344 : 734) || py > (narrow ? 440 : 430)) penalty += 1000;
-        for (const [cx, cy] of others) {
-          if ((px - cx)**2 + (py - cy)**2 < 27**2) penalty += 500;
-          if (Math.abs(px - cx) < (narrow ? 51 : 61) && py > cy + 18 && py < cy + 51) penalty += 24;
-        }
-      }
-      if (penalty < best) { best = penalty; control = [dx, dy]; }
-      if (!best) break;
-    }
-    return control;
-  }
-  function draw() {
-    narrow = host.clientWidth < 560;
-    const slots = narrow
-      ? [[176, 199], [73, 92], [276, 95], [72, 299], [274, 302], [177, 386], [177, 22]]
-      : [[370, 205], [206, 117], [533, 288], [520, 111], [208, 296], [372, 42], [379, 374],
-         [83, 221], [663, 193], [78, 42], [660, 43], [80, 371], [657, 371]];
-    graph.setAttribute('viewBox', narrow ? '0 0 352 448' : '0 0 742 438');
-    const batch = nodes.slice(0, slots.length);
-    caption.textContent = batch.length < total
-      ? 'В фокусе ' + batch.length + ' из ' + total
-      : 'Узлов ' + total;
-    const markers = layout(batch, slots);
-    const focused = graph.contains(document.activeElement) && document.activeElement?.dataset?.node;
-    scene.replaceChildren();
-    if (!batch.length) {
-      scene.append(svgNode('text', { x: '50%', y: '50%', 'text-anchor': 'middle' }, 'Нет подходящих узлов'));
-    }
-    for (const edge of edges) {
-      if (!markers.has(edge.a) || !markers.has(edge.b)) continue;
-      const [x, y] = markers.get(edge.a);
-      const [x2, y2] = markers.get(edge.b);
-      const g = svgNode('g', { class: 'lr-edge' + (edge.ai ? ' lr-inferred' : '')
-        + (edge.a === active || edge.b === active ? ' lr-direct' : '') });
-      const [cx, cy] = connector(markers.get(edge.a), markers.get(edge.b), markers);
-      const start = Math.atan2(cy - y, cx - x);
-      const angle = Math.atan2(y2 - cy, x2 - cx);
-      const offset = edge.b === active ? 25 : 16;
-      const endX = x2 - offset * Math.cos(angle), endY = y2 - offset * Math.sin(angle);
-      g.append(svgNode('path', { d: ['M', x + Math.cos(start) * 14, y + Math.sin(start) * 14,
-        'Q', cx, cy, endX, endY].join(' ') }));
-      if (edge.directed) {
-        g.append(svgNode('path', { class: 'lr-arrow', transform: 'translate(' + endX + ' ' + endY + ') rotate(' + angle * 180 / Math.PI
-          + ')', d: 'M -8 -4 L 0 0 -8 4' }));
-      }
-      scene.append(g);
-    }
-    let focus;
-    batch.forEach(node => {
-      const key = nodeKey(node);
-      const [x, y] = markers.get(key);
-      const selected = key === active;
-      const label = lrKinds[node.kind] + ' «' + node.title + '»';
-      const g = svgNode('g', { transform: 'translate(' + x + ' ' + y + ')', 'data-node': key, role: 'button',
-        tabindex: '0', 'aria-pressed': String(selected), 'aria-label': label,
-        class: 'lr-vertex lr-' + (node.mastery || node.kind) + (selected ? ' lr-current' : '') });
-      g.append(svgNode('title', {}, label), svgNode('circle', { r: selected ? 20 : 13, class: 'lr-ring' }));
-      if (node.kind === 'topic') g.append(svgNode('circle', { r: selected ? 9 : 6 }));
-      else if (node.kind === 'item') g.append(svgNode('path', { d: 'M0 -7L7 0 0 7 -7 0Z' }));
-      else g.append(svgNode('rect', { x: -5, y: -5, width: 10, height: 10, rx: 1 }));
-      wrap(node.title, narrow ? 14 : 17).forEach((line, k) => {
-        g.append(svgNode('text', { y: (selected ? 39 : 31) + k * 16, 'text-anchor': 'middle' }, line));
-      });
-      g.addEventListener('click', () => onChoose(key));
-      g.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onChoose(key);
-          scene.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
-        }
-      });
-      if (focused === key) focus = g;
-      scene.append(g);
-    });
-    const available = narrow ? 116 : 137;
-    for (const line of scene.querySelectorAll('.lr-vertex text')) {
-      if (line.getComputedTextLength() > available) {
-        line.setAttribute('textLength', available);
-        line.setAttribute('lengthAdjust', 'spacingAndGlyphs');
-      }
-    }
-    if (focus) focus.focus({ preventScroll: true });
-  }
-  const observer = new ResizeObserver(() => {
-    if (narrow !== (host.clientWidth < 560)) { center(); draw(); }
-  });
-  observer.observe(host);
-  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
-  return (list, links, selected, matches) => {
-    if (selected !== active) center();
-    nodes = list;
-    total = matches;
-    edges = links;
-    active = selected;
-    draw();
-  };
-}
-
 export async function mountGraph(ctx) {
   const ui = learningUI(ctx);
   const { signal, go, params = {} } = ctx;
@@ -348,7 +137,7 @@ export async function mountGraph(ctx) {
   let data = await api('/api/learning');
   if (signal.aborted) return;
   let selected = params.graphNode || (params.topicId ? 'topic:' + params.topicId : '');
-  let remembered;
+  let remembered, rememberedPane;
   let all, index, connections, tags, shown, adjacency, lines, layer;
   let listOffset = 0, relatedOffset = 0, currentTag = params.tag || '', progress = null;
   let ai = {}, loading = true, request = 0;
@@ -356,7 +145,7 @@ export async function mountGraph(ctx) {
   const kind = choice('Тип узла', { '': 'Все типы', ...lrKinds });
   const tag = choice('Тег ИИ', { '': 'Все теги' });
   const allTags = '\u0001';
-  const search = control('', 100, 'Поиск по названию или тегу', 'search');
+  const search = control('', 100, 'Поиск по графу', 'search');
   search.value = params.query || '';
   search.setAttribute('aria-label', 'Поиск по графу');
   const useAI = control('', null, '', 'checkbox');
@@ -369,18 +158,160 @@ export async function mountGraph(ctx) {
   const directory = group('directory');
   const map = group('map');
   const info = group('inspector');
-  if (params.graphNode) info.dataset.chosen = 'true';
-  const intro = muted('');
   const suggestions = group('suggestions');
-  const filters = group('filters', search, course, kind, tag);
-  const status = group('ai', showReason, row(aiSwitch, restore, retry));
-  const legend = group('legend', el('span', 'lr-manual-key', 'Связь'),
-    el('span', 'lr-prior-key', 'Порядок изучения'), el('span', 'lr-auto-key', 'Сходство по ИИ'));
-  const explorer = group('workbench', group('canvas', status, map, legend), info);
-  section.append(split(group('intro', el('h1', '', 'Граф знаний'), intro),
-    action('Добавить тему', () => editTopic(), 'action', 'plus')), filters, explorer, suggestions, directory);
-  const plot = graphScene(map, ui, key => choose(key), signal);
-  for (const input of [course, kind, tag, search, useAI]) input.addEventListener('input', () => {
+  const counts = el('span', 'lr-counts');
+  const status = group('ai', counts, showReason, restore);
+  const empty = group('empty', el('h2', '', 'Ничего не найдено'), action('Сбросить фильтры', clearFilters));
+  const orphans = control('', null, '', 'checkbox');
+  orphans.checked = true;
+  const depth = choice('Глубина', { 1: 'Один шаг', 2: 'Два шага', 3: 'Три шага' }, '1');
+  const defaults = { size: 100, thickness: 100, fade: 50, center: 100, repulsion: 100,
+    pull: 100, distance: 94, arrows: false, tagNodes: false, colors: 'topic' };
+  const display = { ...defaults };
+  const preference = 'autoparser.graph.v1';
+  const resetters = [];
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(preference)); } catch {}
+  function updateDisplay() {
+    try { localStorage.setItem(preference, JSON.stringify(display)); } catch {}
+    refresh();
+  }
+  function bind(key, input, property) {
+    const initial = defaults[key];
+    const valid = value => typeof initial === 'boolean' || (typeof initial === 'string'
+      ? Array.from(input.options).some(option => option.value === value)
+      : value >= Number(input.min) && value <= Number(input.max));
+    if (typeof saved?.[key] === typeof initial && valid(saved[key])) display[key] = saved[key];
+    input[property] = display[key];
+    resetters.push(() => { input[property] = display[key] = initial; });
+    input.addEventListener('input', () => { display[key] = input[property]; updateDisplay(); });
+    return input;
+  }
+  function slider(name, key, min, max) {
+    const input = control('', null, '', 'range');
+    input.min = min;
+    input.max = max;
+    input.setAttribute('aria-label', name);
+    return field(name, bind(key, input, 'valueAsNumber'));
+  }
+  function settingsGroup(name, open, ...contents) {
+    const details = el('details');
+    details.open = open;
+    details.append(el('summary', '', name), group('setting-body', ...contents));
+    return details;
+  }
+  const tagNodes = bind('tagNodes', control('', null, '', 'checkbox'), 'checked');
+  const filters = group('filters', course, kind, tag, field('Одиночные узлы', orphans),
+    aiSwitch, field('Теги как узлы', tagNodes), retry);
+  const palette = bind('colors', choice('Цвет узлов', { topic: 'Выделять темы', mono: 'Один цвет',
+    course: 'По предметам', level: 'По освоению' }), 'value');
+  const arrows = bind('arrows', control('', null, '', 'checkbox'), 'checked');
+  const settings = group('settings', settingsGroup('Фильтры', true, filters),
+    settingsGroup('Отображение', true, palette, field('Направление изучения', arrows),
+      slider('Размер узлов', 'size', 40, 200), slider('Толщина линий', 'thickness', 30, 300),
+      slider('Порог подписей', 'fade', 0, 150)),
+    settingsGroup('Силы', false, slider('К центру', 'center', 10, 250),
+      slider('Отталкивание', 'repulsion', 15, 250), slider('Притяжение', 'pull', 10, 230),
+      slider('Длина связей', 'distance', 35, 230)),
+    action('Восстановить настройки', () => {
+      for (const reset of resetters) reset();
+      clearFilters();
+      updateDisplay();
+      plot.center();
+    }),
+    muted('Нажми на узел, чтобы открыть его. Правая кнопка или долгое нажатие покажут связи. При наведении подсказки ИИ отмечены пунктиром.'));
+  const toolbar = group('graph-actions');
+  const panels = new Map();
+  let pane = null, local = false;
+  function glyph(name, symbol, fn) {
+    const button = tool('', name, fn);
+    button.append(ctx.icon(symbol));
+    return button;
+  }
+  function openPane(target, redraw = true) {
+    pane = target;
+    for (const [content, { shell, button }] of panels) {
+      shell.hidden = target !== content;
+      button.setAttribute('aria-expanded', String(!shell.hidden));
+      button.setAttribute('aria-pressed', String(!shell.hidden));
+    }
+    section.classList.toggle('lr-pane-open', !!target);
+    if (redraw && layer) refresh();
+  }
+  function panel(name, symbol, content, ...extra) {
+    const button = glyph(name, symbol, () => openPane(pane === content ? null : content));
+    const close = glyph('Закрыть панель', 'close', () => { openPane(null); button.focus(); });
+    const shell = group('pane', group('pane-head', el('strong', '', name), close), group('pane-body', ...extra, content));
+    shell.setAttribute('role', 'region');
+    shell.setAttribute('aria-label', name);
+    panels.set(content, { shell, button });
+    toolbar.append(button);
+    return shell;
+  }
+  const localButton = glyph('Локальный граф', 'graph', () => {
+    local = !local;
+    if (local) {
+      // The query found a node. Its neighbours need not match that query.
+      currentTag = search.value = course.value = kind.value = tag.value = '';
+      orphans.checked = true;
+      info.dataset.chosen = 'true';
+      openPane(null, false);
+    }
+    refresh();
+  });
+  const add = glyph('Добавить тему', 'plus', () => editTopic());
+  toolbar.append(add, localButton);
+  const lists = panel('Список узлов', 'menu', directory, suggestions);
+  const inspector = panel('Свойства узла', 'split', info);
+  const optionsPane = panel('Настройки графа', 'settings', settings);
+  const finder = group('finder', ctx.icon('search'), search);
+  const clear = action('', clearFilters, 'lr-clear');
+  clear.title = 'Очистить фильтры';
+  clear.setAttribute('aria-label', clear.title);
+  const scope = group('scope', depth, clear);
+  const bar = group('graph-bar', finder, toolbar);
+  section.classList.add('lr-graph');
+  section.append(el('h1', '', 'Граф знаний'), map, bar, scope, status, empty, lists, inspector, optionsPane);
+  const plot = graphScene(map, ctx, ui, {
+    select(key, inspect) {
+      if (key.startsWith('tag:')) {
+        currentTag = key.slice(4);
+        local = false;
+        search.value = course.value = kind.value = '';
+        orphans.checked = true;
+        openPane(null, false);
+        showTags();
+        refresh();
+        return;
+      }
+      const node = index.get(key);
+      if (!node) return;
+      if (node.kind === 'topic' || inspect) choose(key);
+      else {
+        ctx.remember?.('graph', { graphNode: key }, 'Граф знаний', 'graph');
+        openResource(node);
+      }
+    },
+    close() { openPane(null); },
+  });
+  openPane(params.topicId || (params.graphNode && !params.tag && params.inspect !== false) ? info : null);
+  if (params.graphNode || params.topicId) info.dataset.chosen = 'true';
+  function clearFilters() {
+    currentTag = tag.value = course.value = kind.value = search.value = '';
+    useAI.checked = orphans.checked = true;
+    local = false;
+    depth.value = '1';
+    listOffset = 0;
+    refresh();
+  }
+  section.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.target.closest('dialog') || (event.target === search && search.value)) return;
+    if (pane) openPane(null);
+    else if (local) { local = false; refresh(); }
+    else clearFilters();
+    plot.canvas.focus();
+  });
+  for (const input of [course, kind, tag, search, useAI, orphans, depth]) input.addEventListener('input', () => {
     listOffset = 0;
     if (input === tag && tag.value === allTags) {
       tag.value = currentTag;
@@ -595,12 +526,14 @@ export async function mountGraph(ctx) {
     const model = ai.model === 'intfloat/multilingual-e5-small' ? 'E5 small · локально' : ai.model;
     showReason.textContent = loading ? pending
       : ai.available ? [model || 'Локальная модель', 'Тегов ' + (ai.tags?.length || 0),
-        'Связей ' + (ai.edges?.length || 0)].join(' · ') + count
+        'Связей ИИ ' + (ai.edges?.length || 0)].join(' · ') + count
         : (ai.reason || 'Локальная модель недоступна.') + ' Ручные связи работают.';
     aiSwitch.hidden = !ai.available;
+    tagNodes.disabled = !ai.available || !useAI.checked || !ai.tags?.length;
     restore.hidden = !ai.rejected?.length;
     restore.textContent = 'Скрытые · ' + (ai.rejected?.length || 0);
     retry.disabled = loading;
+    showReason.title = showReason.textContent;
   }
   function choose(key) {
     const entry = index.get(key);
@@ -611,6 +544,7 @@ export async function mountGraph(ctx) {
       currentTag = search.value = tag.value = '';
     }
     selected = key;
+    openPane(info, false);
     info.dataset.chosen = 'true';
     refresh(true);
   }
@@ -625,7 +559,6 @@ export async function mountGraph(ctx) {
   function resetIndex() {
     all = [...data.topics.map(topic => ({ ...topic, kind: 'topic' })), ...data.resources];
     index = new Map(all.map(node => [nodeKey(node), node]));
-    intro.textContent = 'Темы · ' + data.topics.length + ' / Материалы, заметки и задания · ' + data.resources.length;
     suggestions.replaceChildren();
     if (data.suggestions?.length) {
       const select = choice('Тема репетитора', Object.fromEntries(data.suggestions.map((entry, i) =>
@@ -652,7 +585,7 @@ export async function mountGraph(ctx) {
     for (const link of data.links) add({ a: link.kind + ':' + link.target_id,
       b: link.from_kind ? link.from_kind + ':' + link.from_id : 'topic:' + link.topic_id,
       directed: !link.readonly && link.kind === 'topic', link });
-    const tagOptions = new Set();
+    const tagIndex = new Map(), tagLinks = [];
     if (ai.available && useAI.checked) {
       for (const edge of ai.edges || []) add({ a: edgeKey(edge, 'from'), b: edgeKey(edge, 'to'), ai: edge });
       for (const entry of ai.tags || []) {
@@ -660,10 +593,13 @@ export async function mountGraph(ctx) {
         if (!index.has(key)) continue;
         if (!tags.has(key)) tags.set(key, []);
         tags.get(key).push(entry);
-        tagOptions.add(entry.tag);
+        const hub = 'tag:' + entry.tag;
+        if (!tagIndex.has(hub)) tagIndex.set(hub, { kind: 'tag', title: '#' + entry.tag, id: entry.tag });
+        tagLinks.push({ a: key, b: hub, tag: true });
       }
     }
-    layer = { data, ai, enabled: useAI.checked, names: [...tagOptions].sort((a, b) => a.localeCompare(b, 'ru')) };
+    const names = Array.from(tagIndex.values(), node => node.id).sort((a, b) => a.localeCompare(b, 'ru'));
+    layer = { data, ai, enabled: useAI.checked, names, tagIndex, tagLinks };
     showTags();
   }
   function refresh(reveal = false) {
@@ -677,48 +613,94 @@ export async function mountGraph(ctx) {
       return !q || lrText([node.title, data.courses[node.course], ...keywords].join(' ')).includes(q);
     });
     const visible = new Set(shown.map(nodeKey));
-    const degrees = new Map();
-    for (const key of visible) {
-      let total = 0;
-      for (const other of adjacency.get(key)) if (visible.has(other)) total++;
-      degrees.set(key, total);
+    if (!orphans.checked) {
+      const connected = new Set();
+      if (display.tagNodes) for (const key of tags.keys()) connected.add(key);
+      for (const edge of lines) if (visible.has(edge.a) && visible.has(edge.b)) {
+        connected.add(edge.a);
+        connected.add(edge.b);
+      }
+      shown = shown.filter(node => connected.has(nodeKey(node)));
+      for (const key of visible) if (!connected.has(key)) visible.delete(key);
     }
-    const degree = key => degrees.get(key) || 0;
-    const ranking = [...shown].sort((a, b) => degree(nodeKey(b)) - degree(nodeKey(a))
-      || Number(b.kind === 'topic') - Number(a.kind === 'topic'));
-    if (!visible.has(selected) || (!degree(selected) && !data.topics.length && !params.topicId
-      && !search.value && !tag.value && !course.value && !kind.value && !loading && !info.dataset.chosen)) {
-      selected = ranking.length ? nodeKey(ranking[0]) : '';
+    function degree(key) {
+      let count = 0;
+      for (const other of adjacency.get(key)) if (visible.has(other)) count++;
+      return count;
     }
-    const nearby = new Set(selected ? [selected] : []);
-    for (const key of nearby) {
-      if (nearby.size >= 13) break;
-      for (const next of adjacency.get(key)) {
-        if (visible.has(next)) nearby.add(next);
-        if (nearby.size === 13) break;
+    if (!visible.has(selected) || (!data.topics.length && !params.topicId && !loading && !info.dataset.chosen)) {
+      let best = -1;
+      selected = '';
+      for (const node of shown) {
+        const key = nodeKey(node);
+        const rank = degree(key) + (node.kind === 'topic' ? .5 : 0);
+        if (rank > best) { best = rank; selected = key; }
       }
     }
-    // Keep disconnected, unrelated singletons in the searchable list below the map.
-    const hasEdges = ranking.length && degree(nodeKey(ranking[0]));
-    for (const node of ranking) {
-      if (!hasEdges || degree(nodeKey(node))) nearby.add(nodeKey(node));
-      if (nearby.size >= 13) break;
+    const records = [];
+    const tagged = new Map();
+    if (display.tagNodes) {
+      for (const link of layer.tagLinks) if (visible.has(link.a)) {
+        if (!tagged.has(link.b)) tagged.set(link.b, []);
+        tagged.get(link.b).push(link.a);
+      }
     }
-    plot([...nearby].map(key => index.get(key)), lines, selected, shown.length);
+    if (local && selected) {
+      const reached = new Set([selected]);
+      let frontier = [selected];
+      for (let d = 0; d < Number(depth.value); d++) {
+        const next = [];
+        for (const key of frontier) {
+          const neighbours = tagged.get(key) || adjacency.get(key);
+          for (const other of neighbours) {
+            if (visible.has(other) && !reached.has(other)) { reached.add(other); next.push(other); }
+          }
+          if (display.tagNodes) for (const entry of tags.get(key) || []) {
+            const hub = 'tag:' + entry.tag;
+            if (!reached.has(hub)) { reached.add(hub); next.push(hub); }
+          }
+        }
+        frontier = next;
+      }
+      shown = shown.filter(node => reached.has(nodeKey(node)));
+      for (const key of visible) if (!reached.has(key)) visible.delete(key);
+      for (const key of tagged.keys()) if (!reached.has(key)) tagged.delete(key);
+    }
+    const graphLinks = lines.filter(edge => visible.has(edge.a) && visible.has(edge.b));
+    const filters = [course.value && data.courses[course.value], kind.value && lrKinds[kind.value],
+      tag.value && '#' + tag.value, !orphans.checked && 'Со связями', !useAI.checked && 'Без ИИ'].filter(Boolean);
+    clear.hidden = !filters.length;
+    clear.textContent = filters.join(' · ') + '  ×';
+    depth.hidden = !local;
+    localButton.setAttribute('aria-pressed', String(local));
+    localButton.disabled = !local && !shown.length;
+    for (const data of shown) records.push({ key: nodeKey(data), data });
+    if (tagged.size) {
+      for (const link of layer.tagLinks) if (visible.has(link.a) && tagged.has(link.b)) graphLinks.push(link);
+      for (const key of tagged.keys()) records.push({ key, data: layer.tagIndex.get(key) });
+    }
+    counts.textContent = 'Узлов ' + records.length + ' · Связей ' + graphLinks.length;
+    empty.hidden = !!shown.length;
+    empty.querySelector('h2').textContent = all.length ? 'Ничего не найдено' : 'Здесь появятся твои темы и материалы';
+    empty.querySelector('button').hidden = !all.length;
+    plot.update(records, graphLinks,
+      pane === info || local ? selected : '', display, Object.keys(data.courses), local);
     if (reveal || remembered == null && params.graphNode) {
       listOffset = Math.max(0, Math.floor(shown.findIndex(node => nodeKey(node) === selected) / 24) * 24);
     }
-    if (remembered !== selected) {
-      relatedOffset = 0;
-      ctx.remember?.('graph', { graphNode: selected }, 'Граф знаний', 'graph');
+    const inspect = pane === info;
+    if (remembered !== selected || rememberedPane !== inspect) {
+      if (remembered !== selected) relatedOffset = 0;
+      ctx.remember?.('graph', { graphNode: selected, inspect }, 'Граф знаний', 'graph');
       remembered = selected;
+      rememberedPane = inspect;
     }
     renderInfo(index.get(selected));
     renderDirectory();
     modelStatus();
   }
   function renderDirectory() {
-    const title = el('h2', '', 'Все узлы · ' + shown.length);
+    const title = el('h2', '', 'Всего · ' + shown.length);
     const listing = group('catalog');
     const pages = paginate(shown, 24, 'списка узлов', (rows, start) => {
       listOffset = start;
@@ -741,13 +723,7 @@ export async function mountGraph(ctx) {
   function renderInfo(node) {
     info.replaceChildren();
     if (!node) {
-      info.append(el('h2', '', all.length ? 'Ничего не найдено' : 'Пока нет узлов'),
-        muted(all.length ? 'Измени запрос или сбрось фильтры.' : 'Добавь тему и соедини её с заданием или конспектом.'));
-      if (all.length) info.append(action('Сбросить фильтры', () => {
-        currentTag = course.value = kind.value = search.value = tag.value = '';
-        listOffset = 0;
-        refresh();
-      }));
+      info.append(muted('Выбери узел на карте или в списке.'));
       return;
     }
     const topic = node.kind === 'topic';

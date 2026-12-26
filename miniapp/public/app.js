@@ -49,7 +49,7 @@ const screens = {
 const studio = createStudio({ element, icon, button, api, navigate, authenticated: !!telegram?.initData });
 
 function newChat(draft = '', item = null, course = null) {
-  return { draft, item, course, id: null, turns: [], files: [], detailed: false };
+  return { draft, item, course, id: null, turns: [], files: [], detailed: false, provider: 'local' };
 }
 
 function element(tag, className = '', text = '') {
@@ -453,9 +453,9 @@ async function api(path, options = {}) {
   return result;
 }
 
-// A CPU job can outlive its view. Count elapsed time, not estimated progress,
+// A generation request can outlive its view. Count elapsed time, not estimated progress,
 // and stop updating the clock immediately when its view is replaced.
-function showLocalProgress(target, message, started = Date.now()) {
+function showGenerationProgress(target, message, started = Date.now(), local = true) {
   const signal = request?.signal;
   const line = element('span', 'local-progress');
   line.setAttribute('role', 'status');
@@ -468,7 +468,7 @@ function showLocalProgress(target, message, started = Date.now()) {
   function tick() {
     const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
     elapsed.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-    if (!long && seconds >= 15) {
+    if (local && !long && seconds >= 15) {
       long = true;
       label.textContent = message + ' На процессоре это может занять несколько минут.';
     }
@@ -504,7 +504,7 @@ async function localAnalysis(path, body, status, message) {
     analyses.set(key, { result, started: Date.now() });
   }
   const job = analyses.get(key);
-  const stop = showLocalProgress(status, message, job.started);
+  const stop = showGenerationProgress(status, message, job.started);
   try {
     const result = await job.result;
     if (path === '/api/tutor' && !result.answer && !result.answer_html) {
@@ -1155,8 +1155,20 @@ function addPdfPreview(form, text) {
   return () => preview?.text.includes(text.value.trim()) ? preview.page : undefined;
 }
 
+function apiModelName(id) {
+  if (id === 'gpt-6-luna') return 'GPT-6 Luna';
+  if (id === 'gpt-5.6-luna') return 'GPT-5.6 Luna';
+  return id;
+}
+
 function answerOrigin(result) {
   if (preview) return 'Демонстрационные данные';
+  if (result.provider === 'api' && result.model) {
+    const cost = result.estimated_cost_usd;
+    const estimate = Number.isFinite(cost) && cost > 0
+      ? ' · ≈ $' + cost.toLocaleString('ru-RU', { maximumSignificantDigits: 3 }) : '';
+    return 'API · ' + apiModelName(result.model) + estimate;
+  }
   const generated = result.model === 'qwen3:4b-instruct';
   let origin;
   if (generated) origin = localModel + ' · локальный разбор';
@@ -1440,7 +1452,7 @@ async function openChatHistory() {
       const saved = pending || await api(chatPath(id), { signal });
       if (!dialog.open || signal.aborted) return;
       rememberChatDraft();
-      conversations.chat = pending || { ...newChat(), ...saved, ...chatDrafts.get(id) };
+      conversations.chat = pending || { ...newChat(), ...saved, ...chatDrafts.get(id), provider: 'local' };
       chatDrafts.delete(id);
       chatMode = 'chat';
       dialog.close();
@@ -1579,6 +1591,80 @@ function chatFiles(form, actions, chat, busy) {
   form.append(status);
 }
 
+function apiAvailable(chat) {
+  const config = chat.providers?.api;
+  return !preview && config?.enabled === true && !!config.host &&
+    Array.isArray(config.models) && config.models.includes(chat.apiModel);
+}
+
+function chatProvider(form, chat, busy) {
+  const row = element('div', 'chat-provider');
+  const picker = element('div', 'chat-provider-switch');
+  picker.setAttribute('role', 'group');
+  picker.setAttribute('aria-label', 'Где получить ответ');
+  const description = element('div', 'subject chat-provider-info');
+  description.setAttribute('aria-live', 'polite');
+  row.append(picker, description);
+  form.append(row);
+  const external = chat.provider === 'api';
+  const choose = provider => {
+    if (busy || provider === chat.provider || (provider === 'api' && !apiAvailable(chat))) return;
+    chat.provider = provider;
+    redrawChat(chat);
+  };
+  const local = button('Локальная', () => choose('local'));
+  const remote = button('API', () => choose('api'));
+  local.setAttribute('aria-pressed', String(!external));
+  remote.setAttribute('aria-pressed', String(external));
+  local.disabled = busy;
+  remote.disabled = true;
+  picker.append(local, remote);
+  if (preview) {
+    description.textContent = 'API недоступен в макете.';
+    return;
+  }
+  function display() {
+    remote.disabled = busy || !apiAvailable(chat);
+    description.replaceChildren();
+    if (external) {
+      const model = element('select');
+      model.name = 'api_model';
+      model.setAttribute('aria-label', 'Модель API');
+      for (const id of chat.providers.api.models) model.add(new Option(apiModelName(id), id));
+      model.value = chat.apiModel;
+      model.disabled = busy;
+      model.addEventListener('change', () => {
+        chat.apiModel = model.value;
+        redrawChat(chat);
+        content.querySelector('select[name="api_model"]')?.focus({ preventScroll: true });
+      });
+      description.append(model);
+      return;
+    }
+    if (!chat.providers.local.enabled) description.append(element('p', '', 'Только поиск по файлам.'));
+    if (!apiAvailable(chat)) {
+      const help = element('details');
+      help.append(element('summary', '', 'API не настроен на сервере.'),
+        element('p', '', 'Укажи OPENAI_API_KEY в .env на сервере и перезапусти бота.'));
+      description.append(help);
+    } else if (chat.providers.local.enabled) description.textContent = localModel;
+  }
+  if (chat.providers) return display();
+  // Keep the composer usable while loading server capabilities. No automatic
+  // provider switch, even when only the remote model is configured.
+  description.textContent = 'Проверяю доступность API…';
+  chat.loadingProviders ??= api('/api/chats/providers').then(config => {
+    if (!config.local || !config.api) throw new Error();
+    chat.providers = config;
+    chat.apiModel = config.api.model;
+  }).finally(() => { delete chat.loadingProviders; });
+  chat.loadingProviders.then(() => {
+    if (row.isConnected) display();
+  }).catch(() => {
+    description.replaceChildren('Не удалось проверить API. ', button('Повторить', () => redrawChat(chat)));
+  });
+}
+
 function redrawChat(conversation) {
   if (conversations[chatMode] !== conversation || tab !== 'assistant') return;
   const active = document.activeElement;
@@ -1667,15 +1753,31 @@ function sameAttachments(turn, chat) {
     turn.files.every((file, index) => file.id === chat.files[index].id);
 }
 
+function sameProvider(turn, chat) {
+  return (turn.body.provider || 'local') === chat.provider &&
+    (chat.provider !== 'api' || turn.body.api_model === chat.apiModel);
+}
+
+function chatFailure(turn) {
+  if (turn.body.provider !== 'api') return localFailure(turn.error);
+  const { status, message } = turn.error;
+  const prefix = 'API · ' + apiModelName(turn.body.api_model) + ' · ';
+  if (!status || [408, 502, 504, 524].includes(status)) {
+    return prefix + 'Связь прервалась. Запрос мог выполниться. При повторе возможна дополнительная оплата.';
+  }
+  return prefix + message;
+}
+
 function askChat(text, retry = false) {
   const chat = conversations[chatMode];
   const last = chat.turns.at(-1);
   const question = text.trim();
   if (!question || last?.pending || chat.uploading || last?.error?.status === 410) return;
+  if (chat.provider === 'api' && !apiAvailable(chat)) return;
   chat.fileError = '';
   if (!retry) chat.draft = '';
   if (last?.error && last.body.question === question && (retry || last.body.reasoning === chat.detailed) &&
-      sameAttachments(last, chat)) {
+      sameProvider(last, chat) && sameAttachments(last, chat)) {
     sendChatTurn(last);
     return;
   }
@@ -1685,6 +1787,8 @@ function askChat(text, retry = false) {
   if (chatMode === 'chat') {
     body.mode = 'chat';
     body.poll = true;
+    body.provider = chat.provider;
+    if (chat.provider === 'api') body.api_model = chat.apiModel;
   }
   else {
     body.document_id = chat.document;
@@ -1729,11 +1833,12 @@ function showAssistant() {
     } else if (turn.pending) {
       const progress = element('p', 'student-message');
       log.append(progress);
-      showLocalProgress(progress, 'Готовлю ответ локально…', turn.started);
+      const remote = turn.body.provider === 'api';
+      showGenerationProgress(progress, remote ? 'Жду ответ API…' : 'Готовлю ответ локально…', turn.started, !remote);
     } else if (turn.error) {
       const message = expired && turn === last ? (free ? 'Чат больше недоступен.' :
         'Время разговора истекло. Начни новый разговор с этим вопросом.')
-        : localFailure(turn.error);
+        : chatFailure(turn);
       log.append(element('p', 'student-message', message));
       if (turn === last) {
         if (expired) log.append(button('Новый разговор', () => {
@@ -1741,8 +1846,9 @@ function showAssistant() {
           render(true);
         }));
         else {
-          const retry = button(sameAttachments(turn, chat) ? 'Повторить запрос' : 'Отправить с текущими файлами',
-            () => askChat(turn.body.question, true));
+          const label = !sameProvider(turn, chat) ? (chat.provider === 'api' ? 'Отправить через API' : 'Повторить локально')
+            : sameAttachments(turn, chat) ? 'Повторить запрос' : 'Отправить с текущими файлами';
+          const retry = button(label, () => askChat(turn.body.question, true));
           retry.disabled = busy;
           log.append(retry);
         }
@@ -1765,7 +1871,10 @@ function showAssistant() {
   question.maxLength = 2000;
   question.addEventListener('input', () => { chat.draft = question.value; });
   const actions = element('div', 'chat-send');
-  if (free) chatFiles(form, actions, chat, busy);
+  if (free) {
+    chatFiles(form, actions, chat, busy);
+    chatProvider(form, chat, busy);
+  }
   const reasoning = input(actions, free ? 'Подробно' : 'Подробный учебный разбор', 'reasoning', 'checkbox');
   reasoning.setAttribute('aria-label', 'Подробный учебный разбор');
   reasoning.checked = chat.detailed;
@@ -1790,7 +1899,8 @@ function showAssistant() {
     if (!send.disabled && form.isConnected) askChat(question.value);
   });
   const note = preview ? 'Демонстрация без модели. Чаты и файлы доступны до перезагрузки страницы.' :
-    free ? localModel + ' учитывает последние сообщения и фрагменты файлов этого чата. ' +
+    free ? (chat.provider === 'api' ? 'Модель API' : 'При включённой генерации ' + localModel) +
+      ' учитывает последние сообщения и фрагменты файлов этого чата. ' +
       'Переписка и текст файлов хранятся на компьютере с ботом до удаления. ' +
       'Для оценок, сроков и поиска по смыслу с E5 выбери «По учёбе».' :
       'Проверяю оценки, сроки и материалы по учебным данным. Для объяснений доступна локальная ' +

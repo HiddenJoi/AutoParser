@@ -1,5 +1,6 @@
 """Owner-authenticated Mini App chats, separate from the academic reader."""
 import asyncio
+import os
 import re
 from uuid import uuid4
 
@@ -9,8 +10,9 @@ from .assistant_chat import identifier
 from .chat_context import chat_answer
 from .chat_store import ChatStore
 from .file_upload import read_upload
-from .local_qwen import MAX_PENDING
+from .local_qwen import MAX_PENDING, MODEL
 from .model import SourceError
+from .openai_chat import HOST, MODELS, OpenAIChat, estimate_usd
 
 POLL_SECONDS = 20
 
@@ -22,17 +24,29 @@ def _message(data):
         raise web.HTTPBadRequest(reason='Напиши вопрос до 2000 символов.')
     if type(data.get('reasoning', False)) is not bool:
         raise web.HTTPBadRequest(reason='Проверь режим ответа.')
-    if data.keys() - {'mode', 'conversation_id', 'request_id', 'question', 'reasoning'}:
+    if data.keys() - {'mode', 'conversation_id', 'request_id', 'question', 'reasoning', 'provider', 'api_model'}:
         raise web.HTTPBadRequest(reason='Для работы с учебными данными выбери «По учёбе».')
     body = dict(question=question.strip(), reasoning=data.get('reasoning', False),
                 request_id=identifier(data['request_id']) if 'request_id' in data else str(uuid4()))
     if data.get('conversation_id') is not None:
         body['conversation_id'] = identifier(data['conversation_id'])
+    # Keep local bodies identical to existing SQLite receipts for replay.
+    if data.get('provider', 'local') == 'api':
+        model = data.get('api_model', MODELS[0])
+        if model not in MODELS:
+            raise web.HTTPBadRequest(reason='Выбери доступную модель OpenAI.')
+        body.update(provider='api', api_model=model)
+    elif data.get('provider', 'local') != 'local' or 'api_model' in data:
+        raise web.HTTPBadRequest(reason='Проверь выбор модели.')
     return body
 
 
 def add_chat_routes(app, database, owner_id, ai, provider_access, json_object):
     store = ChatStore(database.connection, owner_id)
+    api_key = os.getenv('OPENAI_API_KEY', '').strip()
+    if not api_key.isascii() or not api_key.isprintable() or ' ' in api_key:
+        api_key = ''
+    api_access = asyncio.Lock()
     uploads = asyncio.Lock()
     running = {}
     failures = {}
@@ -49,11 +63,22 @@ def add_chat_routes(app, database, owner_id, ai, provider_access, json_object):
         return identifier(request.match_info['id'])
 
     async def generate(body):
-        async with provider_access:
+        provider = body.get('provider', 'local')
+        access = api_access if provider == 'api' else provider_access
+        async with access:
             if result := store.replay(body['request_id'], body):
                 return result
+            backend = ai
+            if provider == 'api':
+                if not api_key:
+                    raise web.HTTPServiceUnavailable(reason='Укажи OPENAI_API_KEY в .env на сервере и перезапусти бота.')
+                backend = OpenAIChat(api_key, body['api_model'], body['reasoning'])
             revision, history, files = store.context(body.get('conversation_id'))
-            answer = await chat_answer(ai, body['question'], history, files, body['reasoning'])
+            answer = await chat_answer(backend, body['question'], history, files, body['reasoning'], provider=provider)
+            answer['provider'] = provider
+            if provider == 'api' and backend.usage:
+                answer['usage'] = backend.usage
+                answer['estimated_cost_usd'] = estimate_usd(backend.model, backend.usage)
             return store.append(body, revision, files, answer)
 
     def finished(rid, task):
@@ -87,6 +112,9 @@ def add_chat_routes(app, database, owner_id, ai, provider_access, json_object):
             if previous != body:
                 raise web.HTTPConflict(reason='Этот запрос уже использован для другого сообщения.')
         else:
+            if body.get('conversation_id') and any(
+                    active.get('conversation_id') == body['conversation_id'] for active, _ in running.values()):
+                raise web.HTTPConflict(reason='В этом чате уже готовится ответ. Дождись его перед отправкой.')
             if len(running) >= MAX_PENDING:
                 raise web.HTTPTooManyRequests(reason='Модель занята. Повтори запрос позже.')
             failures.pop(rid, None)
@@ -111,6 +139,12 @@ def add_chat_routes(app, database, owner_id, ai, provider_access, json_object):
             await json_object(request)
             return web.json_response(store.create())
         return web.json_response(dict(chats=store.summaries(), ai_enabled=ai is not None))
+
+    async def providers(request):
+        return web.json_response({
+            'local': dict(enabled=ai is not None, model=MODEL),
+            'api': dict(enabled=bool(api_key), host=HOST, model=MODELS[0], models=MODELS),
+        })
 
     async def detail(request):
         return web.json_response(store.detail(key(request)))
@@ -142,6 +176,7 @@ def add_chat_routes(app, database, owner_id, ai, provider_access, json_object):
 
     app.router.add_get('/api/chats', chats, allow_head=False)
     app.router.add_post('/api/chats', chats)
+    app.router.add_get('/api/chats/providers', providers, allow_head=False)
     app.router.add_get('/api/chats/requests/{request_id}', progress, allow_head=False)
     app.router.add_get('/api/chats/{id}', detail, allow_head=False)
     app.router.add_post('/api/chats/{id}/rename', rename)

@@ -47,6 +47,9 @@ async function run() {
       if (body) calls.push({ p, ...body });
       const flags = { ai_enabled: enabled, ai_model: enabled ? model : null };
       if (p === '/api/agenda') return reply({ items: [], group: '262-1', changes: [] });
+      if (p === '/api/chats/providers') return reply({
+        local: { enabled, model }, api: { enabled: false, model: null, models: [], host: null },
+      });
       if (p.startsWith('/api/learning')) return reply(exams(p, body, url.searchParams, request.method()));
       if (p.startsWith('/api/workspace/review/')) return reply({
         ...flags, answer: 'Мой ответ', prompt: 'Вопрос по теме', title: 'Предел', subject: 'Математический анализ',
@@ -59,6 +62,8 @@ async function run() {
         return reply({ decision: 'reject' });
       }
       if (p === '/api/assistant') {
+        assert.equal(body.provider, 'local');
+        assert.equal(body.api_model, undefined);
         if (body.question === 'Дождаться') {
           assert.equal(body.mode, 'chat');
           assert.equal(body.poll, true);

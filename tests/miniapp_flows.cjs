@@ -39,6 +39,9 @@ async function run() {
       if (!p.startsWith('/api/')) return route.fulfill({ path: path.join(assets, p === '/' ? 'index.html' : p.slice(1)) });
       assert.equal(request.headers().authorization, 'tma test');
       if (p === '/api/agenda') return route.fulfill({ json: { items: [item], group: '262-1', changes: [] } });
+      if (p === '/api/chats/providers') return route.fulfill({ json: {
+        local: { enabled: true, model: 'qwen3:4b-instruct' }, api: { enabled: false, model: null, models: [], host: null },
+      } });
       if (p === '/api/items/shared/deadline') {
         const { choice, version } = request.postDataJSON();
         choices.push(choice);

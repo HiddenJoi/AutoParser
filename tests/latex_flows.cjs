@@ -77,6 +77,9 @@ async function run() {
       const reply = json => route.fulfill({ json });
       requests.push({ p, query: Object.fromEntries(url.searchParams), data: request.postDataJSON() });
       if (p === '/api/agenda') return reply({ items: [], group: '262-1', changes: [] });
+      if (p === '/api/chats/providers') return reply({
+        local: { enabled: true, model: 'qwen3:4b-instruct' }, api: { enabled: false, model: null, models: [], host: null },
+      });
       if (p === '/api/assistant' && request.postDataJSON().question === 'Только текст') return reply({
         answer: '[ссылка](https://example.test/) $x$\n$y$',
         answer_html: '<p>[ссылка](https://example.test/) $x$<br>$y$</p>',

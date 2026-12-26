@@ -190,6 +190,8 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
         body = await json_object(request)
         if body.get('mode') == 'chat':
             return await chat_turn(body)
+        if 'provider' in body or 'api_model' in body:
+            raise web.HTTPBadRequest(reason='Выбор модели доступен только в «Чате с ИИ».')
         return web.json_response(await conversations.turn(owner_id, body, study_assistant.answer))
 
     async def notices(request):

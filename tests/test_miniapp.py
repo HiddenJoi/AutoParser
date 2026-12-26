@@ -1,4 +1,5 @@
 import hmac
+import io
 import json
 import time
 import unittest
@@ -57,6 +58,33 @@ class MiniAppTests(unittest.IsolatedAsyncioTestCase):
         if data is not None:
             headers['Authorization'] = f'tma {data}'
         return await self.client.get(path, headers=headers)
+
+    async def test_signed_study_requests_stream_upload_and_enforce_one_owner(self):
+        auth = {'Origin': ORIGIN, 'Authorization': 'tma ' + signed_data()}
+        outside = {'Origin': ORIGIN, 'Authorization': 'tma ' + signed_data(OTHER)}
+        url = '/api/hse/upload?filename=lecture.txt&course=cpp'
+        denied = await self.client.post(url, headers=outside, data=b'Foreign content')
+        self.assertEqual(denied.status, 403)
+        # A binary upload uses the streaming limit (16 MiB), separately from the JSON body limit.
+        data = b'The definition of a pointer appears here.' + b' ' * (1024 * 1024)
+        with patch('autoparser.semantic.configured', return_value=False):
+            saved = await self.client.post(url, headers=auth, data=io.BytesIO(data))
+        self.assertEqual(saved.status, 200, await saved.text())
+        key = (await saved.json())['id']
+        path = '/api/hse/documents/' + key
+        reply = await self.client.post('/api/assistant', headers=auth,
+                                       json={'question': 'На какой странице указатели?', 'document_id': key})
+        self.assertEqual(reply.status, 200)
+        payload = await reply.json()
+        self.assertEqual(payload['sources'][0]['page'], 1)
+        self.assertIn('definition of a pointer', payload['answer'])
+        self.assertEqual(payload['cost_usd'], 0)
+        for endpoint in (path, path + '/files', '/api/hse/status', '/api/hse/courses', '/api/hse/search?q=pointer'):
+            self.assertEqual((await self.get(endpoint, signed_data(OTHER))).status, 403)
+            self.assertEqual((await self.get(endpoint, 'invalid')).status, 401)
+        self.assertEqual((await self.client.post(path + '/forget', headers=outside)).status, 403)
+        self.assertEqual((await self.client.post(path + '/forget', headers=auth)).status, 200)
+        self.assertEqual((await self.get(path, signed_data())).status, 404)
 
     async def test_signed_owner_and_origin(self):
         valid = signed_data()

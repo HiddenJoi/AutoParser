@@ -28,7 +28,8 @@ def _validated(value):
         raise SourceError('Проверь ссылку на файл')
     try:
         url = httpx.URL(value)
-        if url.scheme == 'https' and url.host and url.port in (None, 443) and not url.userinfo:
+        if (url.scheme == 'https' and url.host and url.port in (None, 443)
+                and not url.userinfo and '@' not in urlsplit(value).netloc):
             return url
     except (ValueError, httpx.InvalidURL):
         pass
@@ -202,8 +203,8 @@ def register_wiki_files(library, course, page_url, files):
     library.reconcile(0, 'wiki', course, keep)
 
 
-async def refresh_files(library, client, *, group=None, count=100, force=False):
-    docs = library.documents(0, origin='wiki')
+async def refresh_files(library, client, *, group=None, count=200, force=False):
+    docs = [d for d in library.documents(0) if d['origin'] in ('wiki', 'wiki-drive')]
     base = (group or '').split('-')[0]
     jobs = [d for d in docs if (force or not recent(d['checked'], 7 * 24))
             and (not base or d['audiences'] == '*' or base in d['audiences'].split(','))]

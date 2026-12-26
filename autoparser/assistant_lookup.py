@@ -50,6 +50,51 @@ def deadline_window(items, window):
     return [item for item in items if item['deadline'] and start <= item['deadline'][:10] < end]
 
 
+def available_minutes(query):
+    """Only explicit durations are planning windows. A word like «сейчас» is not a request for an hour."""
+    minutes = re.search(r'\b(\d{1,4})\s*(?:минут\w*|мин)\b', query)
+    if re.search(r'\b(?:полтор[аы]\s+час|час\s+с\s+половиной)', query):
+        return 90
+    if re.search(r'\bпол(?:овин[ау]\s+|[- ]?)час[а-я]*\b', query):
+        return 30
+    hours = re.search(r'\b(\d{1,2}|один|два|три|четыре)\s*(?:час(?:а|ов)?|ч)\b', query)
+    total = int(minutes[1]) if minutes else 0
+    if hours:
+        words = ('один', 'два', 'три', 'четыре')
+        total += 60 * (int(hours[1]) if hours[1].isdigit() else words.index(hours[1]) + 1)
+    elif re.search(r'\b(?:есть|свободен|свободные?|свободный|за|на|целый|окно в|в)\s+час\b|'
+                   r'\b(?:до|меньше|не больше|не дольше) часа\b', query):
+        total += 60
+    return total if 0 < total <= 1440 else None
+
+
+BY_TIME = re.compile(r'коро(?:тк|че)|быстрее|быстр\w* (?:задач|работ)|меньше времени|меньш\w*|'
+                     r'недолг|минимальн\w* длительност|кратчайш|сам\w* быстр|по длительности|'
+                     r'наименее трудо[её]м|меньше всего|затрат\w* времени|сравни.*по времени')
+BY_DATE = re.compile(r'ближе|ближайш|сам\w* близк|раньше|сначала|сперва|перв\w* сда|перв\w* по (?:срок|календар)|срочн|'
+                     r'ближ\w* срок|горит|приоритет|перв\w* (?:дедлайн|срок)|по срок|с чего (?:лучше |мне )?начать|'
+                     r'за что (?:мне )?взяться|скорее сда|кратчайш\w* срок|в первую очередь|скорее всего сдавать')
+ASSIGNMENT = re.compile(r'работ|практикум|\bдз\b|задани|домаш|задач|сдавать|сдать|срок|дедлайн|'
+                        r'успею|успеть|закрыть|выбра[тл]|поместит|из них|улож|возьм|взять|сдела|'
+                        r'с чего (?:лучше |мне )?начать|чем занят|свободн\w* окн|влез|умест|занимает|займ[её]т')
+
+
+def prioritizing(query):
+    return bool(BY_TIME.search(query) or BY_DATE.search(query) or available_minutes(query)
+                or re.search(r'из них|успею|выбра[тл]|поместит', query))
+
+
+def mentions_title(title, query):
+    """Keep number boundaries and recognize simple case endings when comparing two named tasks."""
+    title = title.strip().casefold().replace('ё', 'е')
+    if not title:
+        return False
+    pattern = re.escape(title)
+    if re.search(r'[а-я]{5,}[ая]$', title):
+        pattern = re.escape(title[:-1]) + (r'(?:а|у|е|ы|и|ой)' if title[-1] == 'а' else r'(?:я|ю|и|ей)')
+    return bool(re.search(r'(?<!\w)' + pattern + r'(?!\w)', query.casefold().replace('ё', 'е')))
+
+
 def local_answer(database, sources, user_id, personal_owner_id, question, target):
     state = database.academic
     query = question.casefold().strip()
@@ -58,35 +103,61 @@ def local_answer(database, sources, user_id, personal_owner_id, question, target
     if courses:
         items = [item for item in items if item_course(item) in courses]
     items = deadline_window(items, calendar_window(query))
-    by_time = re.search(r'коро(?:тк|че)|быстрее|меньше времени|короче|меньшую|меньш\w* по (?:времени|длительности)', query)
-    by_date = re.search(r'ближе|ближайш|раньше|сначала|перв\w* сда|перв\w* по (?:срок|календар)|срочн', query)
-    window = re.search(r'(\d{1,3})\s*(?:минут|мин\b)', query)
-    limit = int(window[1]) if window else 30 if 'полчас' in query else None
-    assignment_question = re.search(r'работ|практикум|\bдз\b|задани|домаш|сдавать|срок', query)
-    if (by_time or by_date or limit) and assignment_question and not re.search(r'объясни|реши задан|почему|перенос|план на|подготов', query):
+    by_time, by_date = BY_TIME.search(query), BY_DATE.search(query)
+    limit = available_minutes(query)
+    assignment_question = ASSIGNMENT.search(query)
+    if ((by_time or by_date or limit) and (assignment_question or by_time or by_date and ' или ' in query)
+            and not re.search(r'объясни|реши задан|перенос|план на|подготов|ошибк|измен|конспект', query)):
         eligible = [i for i in items if not i['completed_at']]
-        named = [i for i in eligible if i['title'].casefold() in query]
+        named = [i for i in eligible if mentions_title(i['title'], query)]
         if named:
             eligible = named
         if limit is not None:
-            eligible = [i for i in eligible if i.get('duration') and i['duration'] <= limit]
+            strict = bool(re.search(r'(?<!не )\b(?:меньше|короче|менее)\s+(?:\d+|полчаса|часа)', query))
+            eligible = [i for i in eligible if i.get('duration') and i['duration'] <= limit - int(strict)]
+        if len(named) > 1 and re.search(r'сравни|разниц', query):
+            eligible.sort(key=lambda i: (i.get('duration') or float('inf')) if by_time
+                          else i.get('deadline') or '9999')
+            if eligible:
+                details = [f"{i['title']} · срок {i['deadline_label']} · " +
+                           (f"{i['duration']} мин" if i.get('duration') else 'длительность неизвестна')
+                           for i in eligible[:5]]
+                return '\n'.join(details), refs(eligible[:5])
         if by_date and not by_time:
+            if not named and not re.search('просроч|опозд|долг', query):
+                eligible = [i for i in eligible if i['bucket'] != 'overdue']
             ordered = sorted((i for i in eligible if i.get('deadline')), key=lambda i: i['deadline'])
+            if not ordered and limit:
+                # If no deadline is known, recommend a feasible duration and make the missing date clear.
+                ordered = sorted(eligible, key=lambda i: i['duration'])
         else:
             ordered = sorted((i for i in eligible if i.get('duration')), key=lambda i: i['duration'])
         if ordered:
+            if (by_time or by_date) and len(ordered) > 1:
+                criterion = 'deadline' if by_date and not by_time else 'duration'
+                ordered = [i for i in ordered if i[criterion] == ordered[0][criterion]]
             lines = [f"{i['title']} · срок {i['deadline'] or 'не указан'} · " +
-                     (f"{i['duration']} мин" if i.get('duration') else 'длительность неизвестна') for i in ordered[:5]]
+                     (f"{i['duration']} мин" if i.get('duration') else 'длительность неизвестна') +
+                     (' · обновление не удалось' if i['update_failed'] else '') for i in ordered[:5]]
+            if by_time:
+                lines.insert(0, 'Из работ с известной длительностью меньше всего времени требуется на следующие.')
+            elif by_date and ordered[0].get('deadline'):
+                lines.insert(0, 'По ближайшему известному сроку сдачи.')
+            elif limit and len(ordered) > 1:
+                lines.insert(0, f'Каждый вариант отдельно укладывается в {limit} мин.')
             return '\n'.join(lines), refs(ordered[:5])
         if limit:
             return f'Нет открытых работ с известной длительностью до {limit} минут.', []
+        if assignment_question and not ordered and (by_time or by_date):
+            return 'Не нашёл открытых работ с подтверждённым сроком или длительностью для сравнения.', []
     if re.match(r'^(?:найди|покажи|поищи|подбери|find|show)\s+'
                 r'(?:сохран[её]нн\w+\s+)?(?:материал|конспект|источник|materials?\b)', query) and not target:
         matches = state.materials(user_id, search_terms(query, courses), limit=5, courses=courses)
         lines = [f"{row['title']} · {row['subject']}" + (f" · стр. {row['page']}" if row['page'] else '')
                  + f"\n{row['body'][:280]}" for row in matches]
         return '\n\n'.join(lines) or 'По запросу нет сохранённых материалов.', [{'material_id': row['id'], 'title': row['title'], 'url': row['url']} for row in matches]
-    deadline_query = re.search(r'срок|дедлайн|перен[ое]|расписани|сдач|дат[ауые]|число|закрывают при[её]м|deadline', query)
+    deadline_query = re.search(r'срок|дедлайн|перен[ое]|расписани|сдач|сдавать|дат[ауые]|число|'
+                               r'когда|прежн|объявлен|закрывают при[её]м|deadline', query)
     reason = re.search(r'основан|причин|почему|откуда|источник|why', query)
     if target and (deadline_query or reason or 'истори' in query) and not re.search(r'план|сначала|сравни|успею', query):
         since, until = calendar_window(query, history=True) or (None, None)
@@ -122,7 +193,12 @@ def local_answer(database, sources, user_id, personal_owner_id, question, target
                 r'(?:у меня )?на (?:сегодня|завтра)\b)|(?:my )?assignments?\b|what (?:is due|do i have)\b)',
                 without_course(query, courses).strip()):
         visible = [item for item in items if not item['completed_at']]
-        lines = [f"{item['title']} · {item['deadline_label']}" + (' · данные могут быть устаревшими' if item['update_failed'] else '')
+        if re.search('просроч|опоздал', query):
+            visible = [i for i in visible if i['bucket'] == 'overdue']
+        elif not calendar_window(query):
+            visible.sort(key=lambda i: i['bucket'] == 'overdue')
+        lines = [f"{item['subject']} · {item['title']} · {item['deadline_label']}" + (' · данные могут быть устаревшими' if item['update_failed'] else '')
+                 + (' · просрочено' if item['bucket'] == 'overdue' else '')
                  for item in visible[:12]]
         return '\n'.join(lines) or 'Открытых заданий на этот период нет.', refs(visible[:12])
     return None
@@ -172,3 +248,86 @@ def wiki_citations(sections):
         title = f"{CATALOG[section['course']][0]} · {section['title']} ({freshness} {checked})"
         links.setdefault(section['url'], {'title': title, 'url': section['url']})
     return list(links.values())
+
+
+def study_history(database, user_id, query, courses, previous=None, *, local_only=False):
+    """Read only the current owner's notes and attempts. Match the topic before truncation."""
+    notes = bool(re.search(r'конспект|пособи|материал|памятк|заметк|методичк|шпаргалк', query))
+    mistakes = bool(re.search(r'ошиб|попытк|журнал|перепут|не (?:вышло|получил|удалось|понял)|'
+                              r'трудност|затруднен|в прошлый раз|не справил|застрял|споткнул|пробел', query))
+    review = bool(re.search(r'повтор|подготов|освеж|потренир|перечит|что почитать|к чему вернуться', query))
+    if not (notes or mistakes or review) or re.search(
+            r'wiki|вики|dropbox|в файле|в pdf|когда .*экзамен|объясн|докажи|реши|придумай|напиши код', query):
+        return None
+    personal = bool(re.search(r'\b(?:я|мне|мо[ейяи]\w*|меня|мою)\b|сохран[её]н|личн|журнал|попытк|прошл', query))
+    if not personal and not review and not previous:
+        return None
+    if not local_only and review and mistakes and not notes and not re.search(r'последн|журнал|попытк|перепут|прошл', query):
+        # An open request for tutoring can still combine multiple read tools.
+        return None
+    terms = re.findall(r'[а-яa-z0-9]{3,}', without_course(query.casefold().replace('ё', 'е'), courses))
+    ignore = ('сохран', 'личн', 'для', 'мне', 'как', 'помог', 'подбер', 'подготов', 'журнал',
+              'ошиб', 'попыт', 'послед', 'совет', 'пособ', 'памят', 'прошл', 'повтор', 'через', 'учето',
+              'восстан', 'подним', 'сдач', 'материа', 'практик', 'меня', 'замет', 'памят', 'работ',
+              'труднос', 'перепут', 'проверь', 'назов', 'нужн', 'что', 'было', 'чем', 'вышло', 'учет',
+              'конспект', 'источн', 'шпаргалк', 'методичк', 'ссылк', 'перечит', 'почит', 'освеж', 'вернут',
+              'стоит', 'этой', 'этом', 'этот', 'этого', 'темы', 'тему', 'теме', 'найди', 'покаж',
+              'где', 'како', 'каки', 'напомн', 'посмот', 'расскаж', 'изуч', 'давн', 'тогда', 'кака', 'делал',
+              'опыт', 'споткнул', 'был', 'увид', 'материал', 'связа', 'вместе', 'запис')
+    def stems(words):
+        return [w[:6] for w in words if not w.startswith(ignore) and w not in {
+            'про', 'раз', 'мне', 'мой', 'мои', 'мою', 'моя', 'моей', 'моем', 'моим', 'моего', 'моих', 'моими'}]
+    keys = stems(terms)
+    if previous and (not keys or re.search(r'прошл|тогда|этой|этот|последн|той же', query)):
+        keys = list(dict.fromkeys(keys + stems(search_terms(previous, courses))))
+    choices = database.academic.materials(user_id, (), limit=200, courses=courses)
+    attempts = [dict(row) for row in database.connection.execute(
+        'SELECT subject,topic,mistake,result,tried_at,review_on FROM academic_study_attempts '
+        'WHERE user_id=? ORDER BY id DESC LIMIT 300', (user_id,))]
+    if courses:
+        attempts = [a for a in attempts if item_course(a) in courses]
+
+    def ranked(rows, fields):
+        scored = []
+        for row in rows:
+            text = ' '.join(row[key] or '' for key in fields).casefold().replace('ё', 'е')
+            value = sum(1 for t in keys if t in text)
+            scored.append((value, row))
+        applicable = [r for value, r in sorted(scored, key=lambda pair: -pair[0]) if value > 0]
+        if applicable:
+            return applicable
+        if not keys and (len(rows) == 1 or courses):
+            return rows
+        return []
+
+    chosen = ranked(choices, ('title', 'body'))
+    practice = ranked(attempts, ('topic', 'mistake'))
+    if not chosen and not practice:
+        return None
+    if practice and (review or notes and mistakes) and (not keys or not chosen):
+        # A previous mistake can point to the relevant note even when the question only names the course.
+        words = re.findall(r'[а-яa-z0-9]{4,}', (practice[0]['topic'] + ' ' + (practice[0]['mistake'] or '')).casefold())
+        related = stems(words)
+        if related:
+            keys = related
+            chosen = ranked(choices, ('title', 'body'))
+    lines, citations = [], []
+    if (mistakes or review) and practice:
+        row = practice[0]
+        detail = row['mistake'] or ('Освоено' if row['result'] == 'ready' else 'Нужна практика')
+        when = datetime.fromisoformat(row['tried_at']).astimezone(now_moscow().tzinfo).strftime('%d.%m.%Y')
+        lines.append(f"Журнал · {row['subject']} · {row['topic']} · {when}\n{detail}")
+        citations.append({'title': 'Личный журнал · ' + row['topic'], 'url': None})
+    if (notes or review) and chosen:
+        for row in chosen[:2]:
+            page = f" · стр. {row['page']}" if row['page'] else ''
+            lines.append(f"{row['title']}{page}\n{row['body'][:520]}")
+            citations.append({'title': row['title'], 'url': row['url'], 'material_id': row['id']})
+    if not lines:
+        return None
+    if mistakes and not practice:
+        lines.append('В журнале нет подтверждённой ошибки по этой теме.')
+    if notes and not chosen:
+        lines.append('Подходящего сохранённого материала не нашёл.')
+    citations.sort(key=lambda citation: not citation.get('material_id'))
+    return '\n\n'.join(lines), citations

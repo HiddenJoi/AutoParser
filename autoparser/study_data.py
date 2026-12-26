@@ -21,14 +21,25 @@ CREATE INDEX IF NOT EXISTS study_document_scope ON study_document(owner, origin,
 CREATE VIRTUAL TABLE IF NOT EXISTS study_passage USING fts5(
     document UNINDEXED, filename UNINDEXED, page UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS study_vector (
+    document TEXT NOT NULL, passage INTEGER NOT NULL, version TEXT NOT NULL, embedding BLOB NOT NULL,
+    PRIMARY KEY(document, passage)
+);
+CREATE TRIGGER IF NOT EXISTS study_vector_cleanup AFTER DELETE ON study_document
+BEGIN
+    DELETE FROM study_vector WHERE document=old.id;
+END;
 '''
 
 
 def recent(checked, hours):
     if not checked:
         return False
-    dt = datetime.fromisoformat(checked)
-    return datetime.now(timezone.utc) - dt < timedelta(hours=hours)
+    try:
+        dt = datetime.fromisoformat(checked)
+        return -timedelta(minutes=2) <= datetime.now(timezone.utc) - dt < timedelta(hours=hours)
+    except (TypeError, ValueError):
+        return False
 
 
 class StudyData:
@@ -46,9 +57,9 @@ class StudyData:
         with self.db:
             self._write(key, data, owner, account)
 
-    def _write(self, key, data, owner, account):
+    def _write(self, key, data, owner, account, checked=None):
         self.db.execute('INSERT OR REPLACE INTO study_snapshot VALUES (?,?,?,?,NULL,?)',
-                        (owner, key, account, stamp(), json.dumps(data, ensure_ascii=False)))
+                        (owner, key, account, checked or stamp(), json.dumps(data, ensure_ascii=False)))
 
     def fail(self, key, error, owner=0):
         with self.db:
@@ -76,7 +87,7 @@ class StudyData:
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             old = self.snapshot(SMART, owner)
-            self._write(SMART, data, owner, account)
+            self._write(SMART, data, owner, account, data.get('checked'))
             self.db.execute('INSERT OR IGNORE INTO users(id) VALUES (?)', (owner,))
             tasks = [e for e in data['events'] if e['due']]
             previous = {r['key']: r['deadline'] for r in self.db.execute(
@@ -94,23 +105,24 @@ class StudyData:
                                                   e['time'] if key in previous else e['title'], e['url'],
                                                   course=item_course({'subject': label}))
             self.db.execute('INSERT OR REPLACE INTO source_status(source,user_id,last_success,access_kind,google_identity)'
-                            " VALUES(?,?,?,'smartlms',0)", (SMART, owner, stamp()))
+                            " VALUES(?,?,?,'smartlms',0)", (SMART, owner, data.get('checked') or stamp()))
 
     def status(self, owner):
         rows = [dict(r) for r in self.db.execute('SELECT source,checked,error FROM study_snapshot '
                                                 'WHERE owner IN (0,?) ORDER BY source', (owner,))]
         wiki = [dict(r) for r in self.db.execute('SELECT course,checked,stale FROM wiki_reference ORDER BY course')]
         docs = [dict(r) for r in self.db.execute(
-            'SELECT origin,COUNT(*) AS total,COUNT(checked) AS indexed,COUNT(error) AS failed, '
-            'COALESCE(SUM(pages),0) AS pages FROM study_document WHERE owner IN (0,?) GROUP BY origin', (owner,))]
+            'SELECT origin,COUNT(*) AS total,COUNT(checked) FILTER (WHERE error IS NULL) AS indexed,'
+            'COUNT(error) AS failed,COALESCE(SUM(pages) FILTER (WHERE error IS NULL),0) AS pages '
+            'FROM study_document WHERE owner IN (0,?) GROUP BY origin', (owner,))]
         return dict(sources=rows, wiki=wiki, documents=docs)
 
     @staticmethod
     def doc_id(owner, origin, course, url):
         return item_id(owner, 'document', origin, course, url)
 
-    def register(self, owner, origin, course, title, url, parent=None, audiences='*'):
-        identity = self.doc_id(owner, origin, course, url)
+    def register(self, owner, origin, course, title, url, parent=None, audiences='*', *, digest=None):
+        identity = self.doc_id(owner, origin, course, url or (f'{title}:{digest}' if digest else title))
         with self.db:
             self.db.execute('INSERT INTO study_document(id,owner,origin,course,title,url,parent,audiences) '
                             'VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,'
@@ -160,6 +172,7 @@ class StudyData:
                                       (stamp(), len({(name, page) for name, page, _ in passages}), identity))
             if not updated.rowcount:
                 return
+            self.db.execute('DELETE FROM study_vector WHERE document=?', (identity,))
             self.db.execute('DELETE FROM study_passage WHERE document=?', (identity,))
             self.db.executemany('INSERT INTO study_passage(document,filename,page,text) VALUES(?,?,?,?)',
                                 ((identity, name, page, text) for name, page, text in passages))
@@ -167,13 +180,24 @@ class StudyData:
     def file_error(self, identity, message, *, revoked=False):
         with self.db:
             if revoked:
+                self.db.execute('DELETE FROM study_vector WHERE document=?', (identity,))
                 self.db.execute('DELETE FROM study_passage WHERE document=?', (identity,))
                 self.db.execute('UPDATE study_document SET checked=NULL,pages=0 WHERE id=?', (identity,))
             self.db.execute('UPDATE study_document SET error=? WHERE id=?', (message, identity))
 
-    def search(self, owner, terms, *, courses=(), identities=(), page=None, limit=8, group=None):
+    def members(self, owner, identity, group=None):
+        """Return names from the authorized index. Archive paths are data, never filesystem paths."""
+        doc = self.document(owner, identity)
+        if (not doc or doc['error'] or not doc['checked'] or
+                doc['audiences'] != '*' and (group or '').split('-')[0] not in doc['audiences'].split(',')):
+            return []
+        return [dict(row) for row in self.db.execute(
+            'SELECT filename,COUNT(DISTINCT page) AS pages FROM study_passage '
+            'WHERE document=? GROUP BY filename ORDER BY filename LIMIT 601', (identity,))]
+
+    def search(self, owner, terms, *, courses=(), identities=(), page=None, limit=8, group=None, filename=None):
         """Use only literal prefixes, never pass user input to the FTS query parser."""
-        where, args = ['d.owner IN (0,?)', 'd.checked IS NOT NULL'], [owner]
+        where, args = ['d.owner IN (0,?)', 'd.checked IS NOT NULL', 'd.error IS NULL'], [owner]
         where.append("(d.audiences='*' OR instr(','||d.audiences||',', ','||?||',')>0)")
         args.append((group or '').split('-')[0])
         words = list(dict.fromkeys(t for t in terms if re.fullmatch(r'\w{2,50}', t)))[:24]
@@ -189,6 +213,9 @@ class StudyData:
         if page is not None:
             where.append('p.page=?')
             args.append(page)
+        if filename is not None:
+            where.append('p.filename=?')
+            args.append(filename)
         order = 'rank,p.rowid' if words else 'p.rowid'
         sql = ('SELECT d.*,p.filename,p.page,p.text FROM study_passage p JOIN study_document d ON d.id=p.document '
                'WHERE ' + ' AND '.join(where) + f' ORDER BY {order} LIMIT ?')

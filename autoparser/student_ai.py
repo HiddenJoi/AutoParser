@@ -190,6 +190,8 @@ class StudentAI:
         self.client = client
         self.connection = connection
         self.key = key
+        self.rejected = False
+        self.rate_mismatch = False
         self.extraction_model = extraction_model
         self.reasoning_model = reasoning_model
         connection.execute('''CREATE TABLE IF NOT EXISTS academic_ai_usage (
@@ -209,6 +211,10 @@ class StudentAI:
                                             'GROUP BY purpose', (month,)))
 
     async def complete(self, payload, purpose, *, cost=None):
+        if self.rejected:
+            raise SourceError('Проверь ключ OpenAI и перезапусти приложение')
+        if self.rate_mismatch:
+            raise SourceError('Перед повторным обращением проверь тарифы AI и перезапусти приложение')
         cost = cost or _current_cost.get() or RequestCost()
         payload = {**payload, 'store': False, 'service_tier': 'default'}
         reserve = reservation(payload)
@@ -242,6 +248,8 @@ class StudentAI:
             result = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 401, 403, 429):
+                if exc.response.status_code == 401:
+                    self.rejected = True
                 with self.connection as db:
                     db.execute('DELETE FROM academic_ai_usage WHERE id=?', (row_id,))
                 cost.units -= reserve
@@ -258,10 +266,24 @@ class StudentAI:
             cost.units += charged - reserve
             cost.estimated = prior_estimate
             if charged > reserve:
+                self.rate_mismatch = True
                 raise SourceError('Полученный расход превысил резерв. Проверь тарифы AI.')
         if result.get('status') != 'completed':
             raise SourceError('Модель не завершила ответ. Сократи запрос или введи данные вручную.')
-        return result.get('output', [])
+        output = result.get('output', [])
+        if not isinstance(output, list) or not all(isinstance(item, dict) for item in output):
+            raise SourceError('Неизвестный формат ответа AI')
+        for item in output:
+            if item.get('type') == 'message':
+                content = item.get('content')
+                if not isinstance(content, list) or not all(
+                        isinstance(part, dict) and (part.get('type') != 'output_text' or isinstance(part.get('text'), str))
+                        for part in content):
+                    raise SourceError('Неизвестный формат текста AI')
+            elif item.get('type') == 'function_call' and not all(
+                    isinstance(item.get(name), str) and item[name] for name in ('name', 'arguments', 'call_id')):
+                raise SourceError('Неизвестный формат вызова инструмента AI')
+        return output
 
     @staticmethod
     def text(output):

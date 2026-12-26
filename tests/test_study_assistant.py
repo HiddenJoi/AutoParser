@@ -9,6 +9,7 @@ import httpx
 from aiohttp import web
 
 from autoparser.assistant_chat import Conversations, StudyAssistant
+from autoparser.assistant_lookup import available_minutes, mentions_title
 from autoparser.config import GradeSheet, Metric, Sources
 from autoparser.model import Grade, SourceError
 from autoparser.profiles import grade_signature
@@ -227,3 +228,84 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Задача на сегодня', result['answer'])
         self.assertIn('20 мин', result['answer'])
         self.assertIsNone(result['model'])
+
+    async def test_choosing_tasks_by_time_and_deadline_requires_feasible_durations(self):
+        with self.db.connection:
+            for name, duration, day in [('Короткая', 20, '25'), ('Длинная', 90, '23')]:
+                self.db.academic.apply(101, name, dict(title=name, subject='C++', duration=duration,
+                                                       deadline='2030-10-' + day), 'Тест')
+        short = await self.ask('Что из заданий по C++ с ближайшим дедлайном сделать за 30 минут?')
+        self.assertIn('Короткая', short['answer'])
+        self.assertNotIn('Длинная', short['answer'])
+        self.assertIn('20 мин', short['answer'])
+        early = await self.ask('Какое задание по C++ выбрать по сроку сдачи?')
+        self.assertIn('Длинная', early['answer'])
+        self.assertNotIn('Короткая', early['answer'])
+
+    def test_explicit_free_window_phrases(self):
+        for text, expected in (('есть полчаса', 30), ('за полтора часа', 90), ('час с половиной', 90),
+                               ('на 1 час 15 минут', 75), ('за два часа', 120), ('за час', 60),
+                               ('сейчас', None), ('покажи расписание сейчас', None), ('за часами', None)):
+            self.assertEqual(available_minutes(text), expected, text)
+
+    def test_title_boundaries_and_declensions(self):
+        phrase = 'Сравни Практикум и Тренировку по времени'
+        self.assertTrue(mentions_title('Практикум', phrase))
+        self.assertTrue(mentions_title('Тренировка', phrase))
+        self.assertTrue(mentions_title('Презентация', 'Что сделать первым — проект или презентацию?'))
+        self.assertFalse(mentions_title('HW 1', 'Когда сдавать HW 10?'))
+        self.assertFalse(mentions_title('Lab', 'Labour economics'))
+        self.assertFalse(mentions_title('', phrase))
+
+    async def test_unlisted_personal_subjects_never_replace_a_requested_subject(self):
+        with self.db.connection:
+            for name, course in (('Пример', 'C++'), ('Слайды', 'Проектная работа')):
+                self.db.academic.apply(101, name, dict(title=name, subject=course, deadline='2030-10-28'), 'Тест')
+        cpp = await self.ask('Дедлайны по плюсам')
+        self.assertIn('Пример', cpp['answer'])
+        other = await self.ask('А дедлайны по проектной работе?', cpp['conversation_id'])
+        self.assertIn('Слайды', other['answer'])
+        self.assertNotIn('Пример', other['answer'])
+        for q in ('А какие дедлайны по физике?', 'Какой ближайший срок сдачи по высшей математике?'):
+            self.assertEqual((await self.ask(q, cpp['conversation_id']))['status'], 'insufficient', q)
+
+    async def test_comparisons_follow_word_endings_and_exclusive_intervals(self):
+        with self.db.connection:
+            for name, duration in (('Презентация', 30), ('Практикум', 90), ('Тренировка', 20)):
+                self.db.academic.apply(101, name, dict(title=name, subject='C++', duration=duration), 'Тест')
+        short = await self.ask('Что успеть быстрее, Практикум или Тренировку?')
+        self.assertIn('Тренировка', short['answer'])
+        self.assertNotIn('Практикум', short['answer'])
+        both = await self.ask('Сравни Практикум и Презентацию по времени')
+        self.assertIn('Презентация', both['answer'])
+        self.assertIn('Практикум', both['answer'])
+        self.assertNotIn('Тренировка', both['answer'])
+        strict = await self.ask('Какая задача займет меньше 20 минут?')
+        self.assertEqual(strict['status'], 'insufficient')
+
+    async def test_priority_uses_time_or_due_date_and_ignores_completed_items(self):
+        with self.db.connection:
+            for title, duration, day in [('Fast', 10, '2030-10-10'), ('Urgent', 25, '2030-10-01'),
+                                         ('Long', 32, '2030-09-20'), ('Done', 5, '2030-09-19')]:
+                self.db.academic.apply(101, title, dict(title=title, subject='C++', deadline=day,
+                                                        duration=duration), 'Тест')
+        self.db.academic.set_done(101, 'Done', True)
+        first = await self.ask('За что взяться сначала, если у меня есть полчаса?')
+        self.assertIn('Urgent', first['answer'])
+        self.assertNotIn('Long', first['answer'])
+        second = await self.ask('А какая работа самая быстрая?', first['conversation_id'])
+        self.assertIn('Fast', second['answer'])
+        self.assertNotIn('Done', second['answer'])
+        self.assertNotIn('Urgent', second['answer'])
+
+    async def test_offline_preparation_finds_a_note_for_the_recent_mistake(self):
+        self.db.academic.save_material(101, 'Область видимости', 'C++', 'Время жизни объекта ограничено блоком', 9, None)
+        self.db.academic.save_material(101, 'Лабораторная', 'C++', 'Задача про сортировку', 11, None)
+        self.db.academic.study_attempt(101, 'C++', 'Указатели', 'practice', 'Перепутал время жизни объекта')
+        self.db.academic.study_attempt(102, 'C++', 'Указатели', 'practice', 'Скрытая запись')
+        result = await self.ask('Помоги подготовиться к C++ с учётом моей ошибки')
+        self.assertIn('Перепутал время жизни', result['answer'])
+        self.assertIn('Область видимости', result['answer'])
+        self.assertNotIn('Лабораторная', result['answer'])
+        self.assertNotIn('Скрытая запись', result['answer'])
+        self.assertEqual(result['model_calls'], 0)

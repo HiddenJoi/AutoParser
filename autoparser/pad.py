@@ -18,8 +18,81 @@ LESSONS = 'https://www.hse.ru/n/api/timetable2/lessons'
 PAGES = {
     'office': 'studyoffice', 'calendar': 'academiccalendar', 'freshmen': '1year',
     'programme': '', 'about': 'about', 'faq': 'faq', 'practice': 'internships', 'transfer': 'transfer',
-    'retakes': 'retake',
+    'retakes': 'retake', 'pass': '/aup/security/propusk',
+    'lmshelp': '/studyspravka/lms', 'start': '/studyspravka/start',
+    'student_links': 'students/', 'forms': 'requests', 'services': 'onlineservices',
+    'pilot': 'pilot', 'mobility': 'mobility', 'online': 'moocs', 'tuition': 'paymentdsba',
+    'track_business': 'educationaltrack_business', 'track_finance': 'educationaltrack_finance',
+    'track_research': 'educationaltrack_appliedresearch',
 }
+STUDENT_LINKS = frozenset(('timetabledsba1', 'timetable', 'academiccalendar', 'courses', 'documents',
+                           'tutors', 'requests', 'onlineservices', 'tests', 'paymentdsba', 'mobility',
+                           'moocs', 'ratings', 'vkr', 'diplomas', 'assessment', 'discounts', 'internships',
+                           'studyoffice', 'transfer', '1year', 'pilot', 'graduationinternship', 'students'))
+
+
+def student_links(soup, url, title):
+    """Keep only links to named public sections. Ignore news, inline feeds and student lists."""
+    links = {}
+    for anchor in soup.select('a[href]'):
+        full = urljoin(url, anchor['href'])
+        if not full.startswith(BASE):
+            continue
+        path = full[len(BASE):].strip('/')
+        text = normalize(anchor.get_text(' ', strip=True))
+        if path in STUDENT_LINKS and 3 < len(text) <= 100:
+            links.setdefault(path, dict(title=path, text=text, links=[dict(title=text, url=full)]))
+    if not {'courses', 'requests', 'timetable'} <= links.keys():
+        raise SourceError('Список студенческих сервисов изменился')
+    return dict(title=title, url=url, sections=list(links.values()))
+
+
+def tuition(root, add):
+    for table in root.select('table'):
+        rows = [[normalize(c.get_text(' ', strip=True)) for c in r.find_all(['td', 'th'], recursive=False)]
+                for r in table.select('tr')]
+        if not rows or len(rows[0]) != 5 or not re.fullmatch(r'2026\s*[/–-]\s*(?:20)?27 учебный год', rows[0][0]):
+            continue
+        if rows[0][1:] != [f'{n} курс' for n in range(1, 5)]:
+            raise SourceError('Изменились столбцы стоимости обучения')
+        rates = {}
+        for row in rows[1:]:
+            period = re.fullmatch(r'Стоимость обучения за (год|семестр), руб\.?', row[0], re.I) if row else None
+            if not period or len(row) != 5 or not all(re.fullmatch(r'\d[\d ]{2,11}', c) for c in row[1:]):
+                continue
+            if period[1] in rates:
+                raise SourceError('Неоднозначная стоимость обучения')
+            rates[period[1]] = row
+        if set(rates) != {'год', 'семестр'}:
+            raise SourceError('Не найдены оба периода оплаты')
+        for i, label in enumerate(rows[0][1:], 1):
+            add(label, f'{label} · за год {rates["год"][i]} руб. · за семестр {rates["семестр"][i]} руб.')
+        break
+    else:
+        raise SourceError('Нет таблицы стоимости обучения на 2026/27')
+    text = normalize(root.get_text(' ', strip=True))
+    for found in re.finditer(r'Срок оплаты за (первый|второй) семестр 2026/2027 учебного года\s*[—–-]?\s*'
+                             r'до \d{1,2} [а-яё]+ 202[67]\b', text, re.I):
+        add(found[1] + ' семестр', found[0])
+
+
+def track_sections(root, add):
+    for title in root.select('h3,h4'):
+        label = normalize(title.get_text(' ', strip=True))
+        if label == 'Дисциплины специализации':
+            area = title.find_next_sibling(class_='course_program__group')
+            if area:
+                add(label, area.get_text(' · ', strip=True), area)
+            continue
+        blocks = []
+        for sibling in title.next_siblings:
+            if not isinstance(sibling, Tag):
+                continue
+            if sibling.name in ('h3', 'h4') or sibling.select_one('h3,h4'):
+                break
+            blocks.append(sibling.get_text(' ', strip=True))
+        if blocks:
+            add(label, ' '.join(blocks))
 
 
 def parse_programme(key, html, url):
@@ -28,6 +101,8 @@ def parse_programme(key, html, url):
     root = main.select_one('.post__text')
     heading = main.select_one('h1')
     title = normalize(heading.get_text(' ', strip=True)) if heading else 'Прикладной анализ данных'
+    if key == 'student_links':
+        return student_links(soup, url, title)
     if key == 'programme':
         root = main.select_one('.builder-section')
     if root is None:
@@ -71,6 +146,21 @@ def parse_programme(key, html, url):
         if head:
             add('График пересдач', ' '.join(n.get_text(' ', strip=True) if isinstance(n, Tag) else str(n)
                                             for n in head.next_siblings))
+    elif key == 'tuition':
+        tuition(root, add)
+    elif key.startswith('track_'):
+        track_sections(root, add)
+    elif key == 'forms':
+        for anchor in root.select('a[href]'):
+            name = normalize(anchor.get_text(' ', strip=True))
+            link = urljoin(url, anchor['href'])
+            if name and link.startswith('https://www.hse.ru/') and len(link) < 400:
+                sections.append(dict(title=name, text=name, links=[dict(title=name, url=link)]))
+    elif key == 'online':
+        for row in root.select('table tr'):
+            cells = [normalize(c.get_text(' ', strip=True)) for c in row.find_all(['td', 'th'], recursive=False)]
+            if len(cells) >= 3 and re.search(r'[1-4]\s*курс', cells[2]):
+                add(cells[2], ' · '.join(cells))
     elif key == 'office':
         for card in root.select('.builder-section, .fa-person__item'):
             if card.find_parent(class_='builder-section'):
@@ -84,6 +174,16 @@ def parse_programme(key, html, url):
             add(head.get_text(' ', strip=True) if head else title, item.get_text(' ', strip=True), item)
     elif key == 'programme':
         add(title, root.get_text(' ', strip=True))
+    elif key in ('pass', 'lmshelp', 'start'):
+        label = title
+        for node in root.select('h2, h3, p, li'):
+            if node.find_parent(['li', 'p']):
+                continue
+            text = normalize(node.get_text(' ', strip=True))
+            if node.name in ('h2', 'h3'):
+                label = text or label
+            elif text and not text.startswith('Обновление информации'):
+                add(label, text, node)
     else:
         label = title
         for child in root.children:
@@ -103,7 +203,7 @@ async def refresh_programme(library, client):
     async def refresh(key, path):
         async with limit:
             try:
-                url, html = await fetch_reference(client, BASE + path, {'www.hse.ru'})
+                url, html = await fetch_reference(client, urljoin(BASE, path), {'www.hse.ru'})
                 data = await asyncio.to_thread(parse_programme, key, html, url)
                 library.save('pad:' + key, data)
             except (httpx.HTTPError, LookupError, ValueError, httpx.InvalidURL):

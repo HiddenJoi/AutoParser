@@ -7,21 +7,24 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .catalog import CATALOG, WIKI_ORIGIN, wiki_url
+from .course_directory import parse_directory
 from .file_sources import register_wiki_files, wiki_files
 from .grade_questions import PERIOD, period
 from .model import SourceError, normalize
 
 ALIASES = {
-    'calculus': ('матан', 'матану', 'матанализ', 'матанализу', 'математический анализ', 'математическому анализу',
+    'calculus': ('матан', 'матану', 'матана', 'матане', 'матанализ', 'матанализу', 'математический анализ', 'математическому анализу',
                  'математического анализа', 'по анализу', 'calculus'),
-    'cpp': ('c++', 'с++', 'cpp', 'си плюс плюс', 'плюсы', 'плюсам'),
-    'english': ('английский', 'английскому', 'english', 'англ'),
-    'linear': ('лин алг', 'линал', 'линалу', 'линейная алгебра', 'линейной алгебре', 'la ag', 'laag'),
-    'discrete': ('дискра', 'дискре', 'дискретка', 'дискретке', 'дискретная математика', 'дискретной математике', 'discrete'),
+    'cpp': ('c++', 'с++', 'cpp', 'си плюс плюс', 'плюсы', 'плюсам', 'плюсах', 'плюсов'),
+    'english': ('английский', 'английскому', 'английского', 'английском', 'английскому языку', 'english', 'англ'),
+    'linear': ('лин алг', 'линал', 'линалу', 'линала', 'линале', 'линейная алгебра', 'линейной алгебре',
+               'линейной алгебры', 'linear algebra', 'лаг', 'la ag', 'laag'),
+    'discrete': ('дискра', 'дискре', 'дискры', 'дискретка', 'дискретке', 'дискретки', 'дискретная математика',
+                 'дискретной математике', 'дискретной математики', 'discrete'),
     'history': ('история', 'истории', 'history'),
-    'economics': ('экономика', 'экономике', 'экономику', 'эконом', 'economics'),
+    'economics': ('экономика', 'экономике', 'экономику', 'экономики', 'эконом', 'economics'),
     'statehood': ('огр', 'государственность', 'государственности', 'statehood'),
-    'python': ('python', 'питон', 'пайтон'),
+    'python': ('python', 'питон', 'пайтон', 'питону', 'пайтону', 'питона'),
     'algebra': ('алгебра', 'алгебре', 'algebra'),
     'algorithms': ('алгоритмы и структуры данных', 'алгоритмам и структурам данных', 'аисд', 'асд', 'algorithms'),
     'software': ('ипр', 'программная инженерия', 'software engineering'),
@@ -42,6 +45,11 @@ def mentioned_courses(question: str) -> list[str]:
     for course, (title, _, _) in CATALOG.items():
         for name in (*ALIASES[course], title, course):
             for match in re.finditer(r'(?<!\w)' + re.escape(name.casefold()) + r'(?!\w)', question.casefold()):
+                if course == 'history' and re.search(
+                        r'истори[июя]\s+(?:оцен|прав|попыт|измен|перен[ое]|срок|дедлайн|моих|моей)|'
+                        r'прежн\w*\s+дат|по истории\s+(?:дат|сдач|обновл)', question, re.I):
+                    if not re.search(r'по истории (?:россии|рф)|российск\w* истори|russian history', question, re.I):
+                        continue
                 found.append((match.start(), match.end(), course))
     return list(dict.fromkeys(course for start, end, course in found
                               if not any(left <= start and end <= right and (left, right) != (start, end)
@@ -140,6 +148,11 @@ async def refresh_references(database, sources, client):
                     url, html = await fetch_reference(client, wiki_url(course, base), allowed)
                     sections, copied = await asyncio.to_thread(reference_sections, html, url)
                     database.save_wiki_reference(course, sections, url, copied)
+                    try:
+                        directory = await asyncio.to_thread(parse_directory, html, url)
+                        database.study.save('directory:' + course, directory)
+                    except (TypeError, ValueError, LookupError):
+                        database.study.fail('directory:' + course, 'Изменилась таблица групп Wiki')
                     try:
                         links = await asyncio.to_thread(wiki_files, course, html, url)
                     except ValueError:

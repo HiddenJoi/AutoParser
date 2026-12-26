@@ -176,6 +176,25 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(messages[0], messages[1])
                 self.assertIn('Wiki', messages[2])
 
+    async def test_ask_is_owner_only_and_uses_local_sources(self):
+        dispatcher = Dispatcher()
+        dispatcher.include_router(make_router(self.database, Sources(), None, 101, True, lambda: None))
+        self.database.study.save_lms(101, 'owner', {'events': [], 'courses': [
+            {'id': 42, 'title': 'Private calculus', 'url': 'https://edu.hse.ru/course/view.php?id=42',
+             'activities': []}]})
+        async with Bot('123456:demotoken') as bot:
+            with patch.object(Bot, '__call__', new_callable=AsyncMock) as respond:
+                await dispatcher.feed_update(bot, message_update(101, '/ask Курсы в LMS', private=False))
+                await dispatcher.feed_update(bot, message_update(102, '/ask Курсы в LMS'))
+                respond.assert_not_awaited()
+                await dispatcher.feed_update(bot, message_update(101, '/ask Курсы в LMS'))
+                reply = respond.await_args.args[0]
+                self.assertIn('Private calculus', reply.text)
+                self.assertIn('https://edu.hse.ru/', reply.text)
+                self.assertTrue(reply.protect_content)
+                await dispatcher.feed_update(bot, message_update(101, '/ask новый разговор'))
+                self.assertIn('сброшен', respond.await_args.args[0].text)
+
     async def test_desktop_oauth_completes_on_loopback(self):
         with patch.dict('os.environ', {
             'GOOGLE_OAUTH_CLIENT_ID': 'desktop-client', 'GOOGLE_OAUTH_CLIENT_SECRET': 'desktop-secret',

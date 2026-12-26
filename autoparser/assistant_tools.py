@@ -11,6 +11,7 @@ from .grade_questions import cloud_grade_fields, grade_answer, grade_sections_fo
 from .model import SourceError, now_moscow
 from .student_ai import ReadTool
 from .student_planning import make_plan
+from .study_data import SMART
 from .wiki_reference import mentioned_courses, search_references, wiki_topics
 
 
@@ -43,6 +44,7 @@ class StudyTools:
         self.render_locally = None
         self.needs_course = False
         self.found_course = None
+        self.cloud_scope = False
 
     def course(self, course):
         if course and (course not in CATALOG or self.courses and course not in self.courses):
@@ -58,7 +60,8 @@ class StudyTools:
 
     def items(self, course):
         scope = [course] if course else self.courses
-        return [i for i in self.db.academic.items(self.uid) if not scope or item_course(i) in scope]
+        return [i for i in self.db.academic.items(self.uid) if (not scope or item_course(i) in scope)
+                and (not self.cloud_scope or i.get('source') != SMART)]
 
     def assignments(self, course=None, query=None, minutes=None):
         rows = deadline_window(self.items(self.course(course)), calendar_window(self.question))
@@ -79,6 +82,8 @@ class StudyTools:
         changes = self.db.academic.changes(self.uid, courses=[course] if course else self.courses,
                                            since=since, until=until, limit=150,
                                            include_grades=self.detailed and self.courses == [course])
+        if self.cloud_scope:
+            changes = [r for r in changes if r.get('source') != SMART]
         if self.focus and query is None:
             focused = [r for r in changes if r['item_id'] == self.focus]
             if focused:

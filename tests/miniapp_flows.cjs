@@ -20,6 +20,9 @@ async function run() {
       source_deadline: '2026-12-01', version: 'old', bucket: 'upcoming', deadline_conflict: true };
     const writes = [], choices = [];
     const questions = [];
+    const personal = [];
+    const uploadId = 'a'.repeat(32);
+    const wikiSample = { id: 'b'.repeat(32), origin: 'wiki', course: 'cpp', title: 'Public notes', pages: 8 };
     let releaseAnswer;
     let delayedStarted;
     const delayedRequest = new Promise(resolve => { delayedStarted = resolve; });
@@ -52,9 +55,56 @@ async function run() {
         subjects: [{ title: 'English Language', course: 'english', sections: [{ id: 'english', title: 'Тесты' }] }],
       } });
       if (p === '/api/grades/english') return route.fulfill({ json: { grades: [] } });
+      if (p === '/api/hse/status') return route.fulfill({ json: {
+        catalog: { cpp: 'C++', english: 'English Language' }, group: '262-1', sources: [
+          { source: 'hse:smartlms', checked: '2026-12-24T11:00:00+00:00' },
+          { source: 'schedule:262', checked: '2026-12-24T11:00:00+00:00' }],
+        documents: [{origin:'wiki', total: 17, indexed: 15, pages: 31}], wiki: [{stale: false}],
+        local_model: 'test',
+      } });
+      if (p === '/api/hse/documents' && request.method() === 'GET') {
+        return route.fulfill({ json: { documents: [wikiSample, ...personal] } });
+      }
+      if (p === '/api/hse/drive/preview') {
+        assert.equal(request.postDataJSON().url, 'https://drive.google.com/drive/folders/demo12345');
+        return route.fulfill({json: {files: [
+          {title: 'Lecture 1', url: 'https://drive.google.com/file/d/aaaaaaa/view'},
+          {title: 'Lecture 2', url: 'https://drive.google.com/file/d/bbbbbbb/view'},
+        ]}});
+      }
+      if (p === '/api/hse/documents' && request.method() === 'POST') {
+        const doc = request.postDataJSON();
+        assert.equal(doc.url, 'https://drive.google.com/file/d/bbbbbbb/view');
+        assert.equal(doc.title, 'Lecture 2');
+        personal.push({...doc, id: uploadId, origin: 'user', pages: 6});
+        return route.fulfill({json: personal.at(-1)});
+      }
+      if (p === '/api/hse/upload') {
+        assert.equal(request.headers()['content-type'], 'application/octet-stream');
+        assert.equal(request.postDataBuffer().toString('utf8'), 'personal fixture');
+        assert.equal(url.searchParams.get('course'), 'cpp');
+        personal.push({origin: 'user', id: uploadId, course: 'cpp', title: url.searchParams.get('filename'), pages: 1});
+        return route.fulfill({json: personal.at(-1)});
+      }
+      if (p === '/api/hse/documents/' + uploadId) {
+        assert.equal(url.searchParams.get('page'), '1');
+        assert.equal(url.searchParams.get('filename'), 'Лекции/часть 1 + 2.txt');
+        assert.equal(url.searchParams.get('group'), '267-2');
+        return route.fulfill({json: { passages: [{filename: 'проба.txt', text: 'Полный текст первой страницы.'}] }});
+      }
+      if (p === '/api/hse/documents/' + uploadId + '/forget') {
+        assert.equal(request.method(), 'POST');
+        personal.pop();
+        return route.fulfill({json: {ok: true}});
+      }
       if (p === '/api/assistant') {
         const body = request.postDataJSON();
         questions.push(body);
+        if (body.document_id === uploadId) return route.fulfill({ json: {
+          answer: 'Цитата из моей работы', sources: [{document_id: uploadId, page: 1, title: 'C++ · проба.txt',
+            filename: 'Лекции/часть 1 + 2.txt', group: '267-2'}],
+          cost_usd: 0, conversation_id: 'doc-turn', retrieval_model: 'test',
+        }});
         if (body.question === 'Найди материалы') return route.fulfill({ json: {
           answer: 'Фрагмент', sources: [{ material_id: 'local', title: 'Конспект', url: null }],
         } });
@@ -171,6 +221,43 @@ async function run() {
     assert.equal(questions.at(-1).item_id, undefined);
     assert.equal(questions.at(-1).conversation_id, undefined);
 
+    const openLibrary = async () => {
+      await page.locator('summary', { hasText: 'Источники и файлы' }).click();
+      await page.getByText(/Файлы Wiki · 15 из 17/).waitFor();
+      await page.locator('summary', { hasText: 'Файлы и ссылки' }).click();
+    };
+    await openLibrary();
+    await page.locator('input[name="document"]').setInputFiles({
+      name: 'проба.txt', mimeType: 'text/plain', buffer: Buffer.from('personal fixture'),
+    });
+    await button('Добавить в поиск').click();
+    await page.getByText(/Материал доступен в поиске/).waitFor();
+    await button('Спросить по файлу').click();
+    assert.match(await input.inputValue(), /проба.txt/);
+    await button('Получить ответ').click();
+    await page.getByText('Цитата из моей работы', {exact: true}).waitFor();
+    await page.getByText('Локально · $0 · поиск по смыслу', {exact: true}).waitFor();
+    assert.equal(questions.at(-1).course, 'cpp');
+    await page.locator('summary', {hasText: 'Прочитать страницу 1'}).click();
+    await page.getByText('Полный текст первой страницы.', {exact: true}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await button('Новый разговор').click();
+    await openLibrary();
+    await button('Удалить из базы').click();
+    assert.equal(personal.length, 1);
+    await button('Подтвердить удаление').click();
+    await button('Спросить по файлу').waitFor({state: 'detached'});
+    assert.equal(personal.length, 0);
+    await page.locator('input[name="share"]').fill('https://drive.google.com/drive/folders/demo12345');
+    await button('Добавить в поиск').click();
+    await page.getByText(/Выбери файл из папки/).waitFor();
+    assert.equal(personal.length, 0);
+    await page.getByLabel('Файл из Google Drive').selectOption({label: 'Lecture 2'});
+    await button('Добавить в поиск').click();
+    await page.getByText('Lecture 2', {exact: true}).waitFor();
+    assert.equal(personal.length, 1);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
     await button('Сегодня').click();
     await button('Начать подготовку').click();
     await page.getByText('Журнал попыток', { exact: true }).click();
@@ -193,7 +280,7 @@ async function run() {
     assert.deepEqual(writes[1], writes[0]);
     assert.match(writes[0].request_id, /^[\da-f-]{36}$/);
     assert.deepEqual(errors, []);
-    console.log('Passed: deadlines, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry and late replies.');
+    console.log('Passed: deadlines, file upload, Drive preview, document QA, removal, price, materials, journal, retry, chat follow-ups, course and item context, navigation, expiry and late replies.');
   } finally {
     await browser.close();
   }

@@ -5,7 +5,9 @@ import logging
 import re
 import sys
 import zipfile
-from pathlib import PurePosixPath
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from .model import SourceError, normalize
@@ -16,6 +18,14 @@ MAX_PAGES = 600
 MAX_TEXT = 1_500_000
 TEXT_FORMATS = {'.txt', '.md', '.csv', '.tsv', '.tex', '.py', '.cpp', '.h', '.ipynb'}
 FORMATS = TEXT_FORMATS | {'.pdf', '.docx', '.pptx', '.xlsx'}
+SCAN_PREFIX = 'Указатель тем рукописной страницы · '
+
+
+@lru_cache(maxsize=1)
+def page_topics():
+    """Short manually reviewed topic labels for known scans. Only an exact PDF digest can select them."""
+    path = Path(__file__).with_name('scanned_topics.json')
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
 
 def _xml(data):
@@ -62,6 +72,11 @@ def _pages(data, name, *, depth=0):
         pdf = PdfReader(io.BytesIO(data))
         if pdf.is_encrypted or len(pdf.pages) > MAX_PAGES:
             raise SourceError(f'Нужен незашифрованный PDF до {MAX_PAGES} страниц')
+        topics = page_topics().get(sha256(data).hexdigest())
+        if topics and len(topics) == len(pdf.pages) and all(isinstance(t, str) and t.strip() for t in topics):
+            for number, topic in enumerate(topics, 1):
+                yield name, number, SCAN_PREFIX + topic
+            return
         for number, page in enumerate(pdf.pages, 1):
             yield name, number, page.extract_text() or ''
         return
@@ -104,6 +119,18 @@ def _pages(data, name, *, depth=0):
         yield name, 1, text
 
 
+def clean_text(text):
+    # PDF glyphs for layout and code listings often map to non-printing controls.
+    text = text.translate(str.maketrans({'ﬁ': 'fi', 'ﬀ': 'ff', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl'}))
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text.replace('\r', '\n'))
+
+
+def readable(text):
+    """Keep the original available, but avoid citing mixed-alphabet OCR noise or isolated glyphs."""
+    words = re.findall(r'[a-z]{3,}|[а-яё]{3,}', text.casefold())
+    return len(words) >= 2 and (len(text) < 80 or sum(map(len, words)) >= .20 * len(text))
+
+
 def extract_document(data, name):
     if not data or len(data) > MAX_BYTES:
         raise SourceError('Выбери непустой файл до 16 МБ')
@@ -114,7 +141,7 @@ def extract_document(data, name):
             size += len(body)
             if size > MAX_TEXT or count > MAX_PAGES or number > MAX_PAGES:
                 raise SourceError('Документ слишком большой для локального поиска')
-            text = '\n'.join(normalize(line) for line in body.replace('\x00', '').splitlines() if line.strip())
+            text = '\n'.join(normalize(line) for line in clean_text(body).splitlines() if line.strip())
             while text:
                 end = len(text)
                 if end > 1250:

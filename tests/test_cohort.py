@@ -49,7 +49,7 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         for purpose in ('sheets', 'identity'):
             scopes = PURPOSES[purpose]
 
-            def api(request):
+            def api(request, scopes=scopes):
                 if request.method == 'POST':
                     return httpx.Response(200, json={'access_token': 'access', 'refresh_token': 'refresh',
                                                     'scope': ' '.join(scopes)})

@@ -1,12 +1,16 @@
 services:
   bot:
-    build: .
+    build:
+      context: .
+      target: ${HSE_BUILD_TARGET:-embedded}
+      args:
+        LOCAL_SEARCH: ${LOCAL_SEARCH:-0}
     init: true
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
+    secrets:
+      - autoparser_env
     environment:
+      AUTOPARSER_ENV_FILE: /run/secrets/autoparser_env
       AUTOPARSER_SOURCES: /config/sources.json
       AUTOPARSER_DB: /data/autoparser-v2.sqlite3
       OAUTH_HTTP_HOST: 0.0.0.0
@@ -22,3 +26,7 @@ services:
 
 volumes:
   data:
+
+secrets:
+  autoparser_env:
+    file: ./.env

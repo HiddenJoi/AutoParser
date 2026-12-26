@@ -1,3 +1,5 @@
+import asyncio
+import time
 from datetime import datetime
 
 from aiogram import F, Router
@@ -6,6 +8,8 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .catalog import AUDIENCES, CATALOG, wiki_url
+from .answer_format import https_link
+from .assistant_chat import StudyAssistant
 from .config import Sources
 from .google import Google, PURPOSES
 from .miniapp import MENU_LABEL, menu_button
@@ -21,6 +25,7 @@ from .views import (
 
 COMMANDS = {
     'start': 'Начать работу', 'id': 'Показать мой Telegram ID', 'group': 'Указать группу или подгруппу',
+    'ask': 'Спросить по курсам ВШЭ',
     'homework': 'Ближайшие задания', 'grades': 'Мои оценки', 'ranking': 'Общий рейтинг', 'courses': 'Предметы и ссылки',
     'google': 'Подключить Google', 'disconnect': 'Отключить Google',
     'notifications': 'Включить или отключить уведомления', 'status': 'Свежесть документов',
@@ -39,6 +44,26 @@ def freshness(status) -> str:
     if status['error']:
         return f'{updated} · данные сохранены, обновление не удалось ({status["error"]})'
     return updated
+
+
+def study_message(payload):
+    """Keep the text and the first few source links inside Telegram's message limit."""
+    links = []
+    for ref in payload.get('sources', []):
+        url = ref.get('url')
+        if url and https_link(url) and url not in links and len(url) <= 850:
+            links.append(url)
+        if len(links) == 3:
+            break
+    details = '\n'.join(links)
+    if payload.get('choices'):
+        details = ' · '.join(payload['choices'])[:360] + '\n' + details
+    suffix = '\n\n' + details.strip() if details.strip() else ''
+    budget = 4000 * 2 - len(suffix.encode('utf-16-le'))
+    text = payload['answer'].encode('utf-16-le')
+    if len(text) > budget:
+        return text[:budget - 2].decode('utf-16-le', errors='ignore') + '…' + suffix
+    return payload['answer'] + suffix
 
 
 async def answer_list(message: Message, heading: str, lines: list[str], private: bool = False) -> None:
@@ -86,6 +111,29 @@ def make_router(database: Database, sources: Sources, google: Google | None, own
     router.include_router(users)
     users.include_router(setup_router(sync, database, refresh, personal_owner_id))
 
+    # Telegram text commands always use local data. The Mini App handles opt-in cloud explanations.
+    assistant = StudyAssistant(database, sources, owner_id, personal_owner_id, None, asyncio.Lock())
+    discussion, last, question_lock = {}, 0, asyncio.Lock()
+
+    @users.message(Command('ask'), F.from_user.id == owner_id)
+    async def ask(message: Message, command: CommandObject) -> None:
+        nonlocal last
+        question = (command.args or '').strip()
+        if not 0 < len(question) <= 2000:
+            await message.answer('Добавь вопрос до 2000 символов. Например, /ask Какая у меня следующая пара?\n'
+                                 'Для сброса контекста введи /ask новый разговор.')
+            return
+        async with question_lock:
+            reset = question.casefold() == 'новый разговор'
+            if reset or time.monotonic() - last > 7200:
+                discussion.clear()
+            last = time.monotonic()
+            if reset:
+                reply = 'Контекст сброшен. Задай новый вопрос через /ask.'
+            else:
+                reply = study_message(await assistant.answer({'question': question}, discussion))
+        await message.answer(reply, protect_content=True)
+
     @users.message(Command('app'), F.from_user.id == owner_id)
     async def miniapp(message: Message) -> None:
         if not miniapp_url:
@@ -123,6 +171,9 @@ def make_router(database: Database, sources: Sources, google: Google | None, own
             await message.answer('Введи /group 262 или /group 262-1. Доступны группы 261–267 и подгруппы 1, 2.')
             return
         database.set_group(message.from_user.id, audience)
+        if message.from_user.id == owner_id:
+            async with question_lock:
+                discussion.clear()
         refresh()
         await message.answer(f'Группа {audience} сохранена. Ближайшие задания — /homework.')
 

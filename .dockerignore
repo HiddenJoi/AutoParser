@@ -1,9 +1,16 @@
 **
 !requirements.txt
+!requirements-neural.txt
+!hse-api/
+!hse-api/pyproject.toml
+!hse-api/README.md
+!hse-api/hse_api/
+!hse-api/hse_api/*.py
 !autoparser/
 !autoparser/*.py
 !autoparser/pad_sources.json
 !autoparser/grading_revisions.json
+!autoparser/scanned_topics.json
 !miniapp/
 !miniapp/public/
 !miniapp/public/*.html

@@ -1,288 +1,148 @@
-"""Owner's SmartLMS reader. Only the regular HSE sign-in flow and read operations."""
-import asyncio
+"""AutoParser adapter for the independently deployable HSE SmartLMS API."""
 import json
 import os
 import re
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from hashlib import sha256
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
 
-from .model import SourceError, normalize
+from .model import MOSCOW, SourceError
+from .study_data import recent
 
 LMS = 'https://edu.hse.ru'
-SSO = 'https://saml.hse.ru'
-LOGIN = '/realms/hse/login-actions/authenticate'
-CALLBACK = '/auth/oidckc/'
-READS = frozenset(('core_course_get_enrolled_courses_by_timeline_classification',
-                   'core_calendar_get_action_events_by_timesort'))
 
 
 class LoginError(SourceError):
-    """Stop until the operator fixes sign-in, never repeatedly submit a rejected password."""
+    pass
 
 
 @dataclass(frozen=True)
 class Credentials:
+    """Either a local HSE account or the URL and token of a trusted personal instance."""
     login: str = field(repr=False)
     password: str = field(repr=False)
+    remote: bool = False
 
     @classmethod
     def configured(cls):
+        base = os.getenv('HSE_API_URL', '').strip().rstrip('/')
+        if base:
+            token = os.getenv('HSE_API_TOKEN', '').strip()
+            url = urlsplit(base)
+            if (not url.hostname or url.query or url.fragment or '@' in url.netloc or '\\' in base
+                    or re.search(r'[\x00-\x20]', base)
+                    or not (url.scheme == 'https' or url.scheme == 'http' and
+                            url.hostname in ('127.0.0.1', 'localhost', '::1'))):
+                raise SourceError('HSE_API_URL требует HTTPS или локальный адрес')
+            if not re.fullmatch(r'[A-Za-z0-9._~+/=-]{32,256}', token):
+                raise SourceError('Проверь HSE_API_TOKEN для отдельного сервиса')
+            return cls(base, token, True)
         name, secret = os.getenv('HSE_LOGIN', '').strip(), os.getenv('HSE_PASSWORD', '')
         if not name and not secret:
             return None
         if not name or not secret:
-            raise LoginError('Для SmartLMS нужны обе переменные HSE_LOGIN и HSE_PASSWORD')
+            raise SourceError('Для SmartLMS нужны обе переменные HSE_LOGIN и HSE_PASSWORD')
         return cls(name, secret)
 
     @property
     def account(self):
-        return sha256(self.login.casefold().encode()).hexdigest()
+        key = self.login + '\n' + self.password if self.remote else self.login.casefold()
+        return sha256(key.encode()).hexdigest()
 
 
-def checked_url(url, *, sso=False):
-    try:
-        parsed = httpx.URL(url)
-        origins = ('edu.hse.ru', 'saml.hse.ru') if sso else ('edu.hse.ru',)
-        if (parsed.scheme == 'https' and parsed.host in origins and parsed.port in (None, 443)
-                and not parsed.userinfo and '\\' not in url and not re.search(r'[\x00-\x20]', url)):
-            return parsed
-    except (httpx.InvalidURL, ValueError):
-        pass
-    raise SourceError('SmartLMS вернул недопустимый адрес')
+def validate_snapshot(data):
+    def checked_link(value):
+        return isinstance(value, str) and re.fullmatch(
+            r'https://edu\.hse\.ru/(?:course/view\.php\?id=\d+|mod/[a-z0-9_]+/view\.php\?id=\d+'
+            r'|calendar/view\.php\?view=day&time=\d+)', value)
 
+    def entry(row):
+        return (isinstance(row, dict) and isinstance(row.get('title'), str) and bool(row['title'].strip())
+                and checked_link(row.get('url')))
 
-class SmartLMS:
-    """Do not share this cookie jar with file hosting, Telegram or OpenAI."""
-    def __init__(self, credentials, *, transport=None):
-        self.credentials = credentials
-        self._http = httpx.AsyncClient(transport=transport, timeout=24, follow_redirects=False,
-                                       headers={'User-Agent': 'AutoParser-DSBA/1.0'})
-        self._key = None
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        await self._http.aclose()
-
-    async def _request(self, url, *, sso=False, form=None, payload=None, limit=6_000_000):
-        for _ in range(12):
-            target = checked_url(url, sso=sso)
-            method = 'GET' if form is None and payload is None else 'POST'
-            async with self._http.stream(method, target, data=form, json=payload) as response:
-                if response.is_redirect and response.headers.get('location'):
-                    if method == 'POST' and response.status_code in (307, 308):
-                        raise SourceError('Неожиданная переадресация формы ВШЭ')
-                    url = urljoin(str(target), response.headers['location'])
-                    form = payload = None
-                    continue
-                if response.status_code in (401, 403):
-                    raise LoginError('SmartLMS отклонил доступ')
-                response.raise_for_status()
-                data = bytearray()
-                async for chunk in response.aiter_bytes(64 * 1024):
-                    data.extend(chunk)
-                    if len(data) > limit:
-                        raise SourceError('Превышен размер ответа SmartLMS')
-                return target, bytes(data)
-        raise SourceError('Слишком много переходов при входе в SmartLMS')
-
-    async def login(self):
-        target, html = await self._request(LMS + CALLBACK, sso=True)
-        if target.host == 'saml.hse.ru':
-            if target.path != '/realms/hse/protocol/openid-connect/auth':
-                raise LoginError('Изменился адрес входа ВШЭ')
-            state = target.params.get('state')
-            page = BeautifulSoup(html, 'html.parser')
-            form = page.find('form', method=re.compile('^post$', re.I))
-            if not form or not form.select_one('input[name=username]') or not form.select_one('input[name=password]'):
-                raise LoginError('Форма ВШЭ требует ручного входа')
-            action = checked_url(urljoin(str(target), form.get('action', '')), sso=True)
-            if action.host != 'saml.hse.ru' or action.path != LOGIN:
-                raise LoginError('Неизвестный адрес формы ВШЭ')
-            fields = {i['name']: i.get('value', '') for i in form.select('input[type=hidden][name]')}
-            fields.update(username=self.credentials.login, password=self.credentials.password)
-            target, html = await self._request(str(action), sso=True, form=fields)
-            if target.host == 'saml.hse.ru':
-                page = BeautifulSoup(html, 'html.parser')
-                form = page.find('form', method=re.compile('^post$', re.I))
-                if not form or not form.select_one('input[name=code][type=hidden]'):
-                    if page.select_one('input[name=otp], input[autocomplete=one-time-code], #kc-otp-login-form'):
-                        raise LoginError('ВШЭ требует второй фактор. Заверши вход в браузере.')
-                    raise LoginError('ВШЭ не завершила вход. Проверь учётные данные или дополнительное подтверждение.')
-                action = checked_url(urljoin(str(target), form.get('action', '')))
-                result = {i['name']: i.get('value', '') for i in form.select('input[type=hidden][name]')}
-                if action.path != CALLBACK or not state or result.get('state') != state:
-                    raise LoginError('Не удалось проверить ответ авторизации ВШЭ')
-                target, html = await self._request(str(action), form=result)
-        if target.host != 'edu.hse.ru' or target.path.startswith('/login/'):
-            raise LoginError('Вход в SmartLMS не подтверждён')
-        self._session(html)
-
-    def _session(self, html):
-        key = re.search(rb'"sesskey"\s*:\s*"([A-Za-z0-9]+)"', html)
-        if not key or b'"userid":0,' in html or b'notloggedin' in html:
-            raise LoginError('Нет активной сессии SmartLMS')
-        self._key = key[1].decode()
-
-    async def _read(self, method, **arguments):
-        if method not in READS or not self._key:
-            raise SourceError('Чтение SmartLMS недоступно')
-        url = f'{LMS}/lib/ajax/service.php?sesskey={self._key}&info={method}'
-        target, body = await self._request(url, payload=[{'index': 0, 'methodname': method, 'args': arguments}])
-        if target.path != '/lib/ajax/service.php':
-            raise LoginError('Сессия SmartLMS истекла')
+    bad = 'Отдельный API вернул неполные или устаревшие данные SmartLMS'
+    if (not isinstance(data, dict) or not isinstance(data.get('courses'), list)
+            or not isinstance(data.get('events'), list) or not recent(data.get('checked'), 24)
+            or not isinstance(data.get('account_ref'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', data['account_ref'])):
+        raise SourceError(bad)
+    course_ids, event_ids = set(), set()
+    for course in data['courses']:
+        if (not entry(course) or type(course.get('id')) is not int or course['id'] <= 0 or course['id'] in course_ids
+                or course['url'] != f"{LMS}/course/view.php?id={course['id']}"
+                or type(course.get('stale', False)) is not bool
+                or not isinstance(course.get('activities'), list)
+                or any(not entry(a) or not all(isinstance(a.get(k, ''), str) for k in ('section', 'text'))
+                       or not all(isinstance(a.get(k), str) for k in ('kind', 'dates'))
+                       or not a['url'].startswith(f"{LMS}/mod/{a['kind']}/view.php?")
+                       for a in course['activities'])):
+            raise SourceError(bad)
+        course_ids.add(course['id'])
+    events = []
+    for event in data['events']:
+        if (not entry(event) or type(event.get('id')) is not int or event['id'] <= 0 or event['id'] in event_ids
+                or type(event.get('course_id')) is not int or event['course_id'] <= 0
+                or type(event.get('due')) is not bool or not isinstance(event.get('subject'), str)
+                or not isinstance(event.get('kind'), str)
+                or event['due'] != (event['kind'] in {'due', 'close', 'submissionend', 'assessmentend'})):
+            raise SourceError(bad)
         try:
-            result, = json.loads(body)
-            if result.get('error') or not isinstance(result.get('data'), dict):
-                raise SourceError('SmartLMS не вернул учебные данные')
-            return result['data']
-        except (TypeError, AttributeError, json.JSONDecodeError) as exc:
-            raise SourceError('Неожиданный формат SmartLMS') from exc
+            when = datetime.fromisoformat(event.get('time'))
+        except (ValueError, TypeError):
+            raise SourceError(bad) from None
+        if when.tzinfo is None:
+            raise SourceError(bad)
+        events.append({**event, 'time': when.astimezone(MOSCOW).isoformat(timespec='seconds')})
+        event_ids.add(event['id'])
+    return {key: data[key] for key in ('courses', 'checked', 'account_ref')} | {'events': events}
 
-    async def courses(self):
-        found = {}
-        offset = 0
-        for _ in range(10):
-            page = await self._read('core_course_get_enrolled_courses_by_timeline_classification',
-                                    classification='all', limit=50, offset=offset, sort='fullname')
-            rows = page.get('courses')
-            if not isinstance(rows, list):
-                raise SourceError('Не удалось прочитать список курсов SmartLMS')
-            for course in rows:
-                if not isinstance(course, dict) or type(course.get('id')) is not int or not course.get('fullname'):
-                    raise SourceError('Неожиданная запись курса SmartLMS')
-                cid = course['id']
-                found[cid] = dict(id=cid, title=normalize(course['fullname'])[:300],
-                                  url=f'{LMS}/course/view.php?id={cid}', start=course.get('startdate'),
-                                  end=course.get('enddate'))
-            following = page.get('nextoffset')
-            if not rows or following in (None, 0, -1):
-                return list(found.values())
-            if type(following) is not int or following <= offset:
-                raise SourceError('Ошибка постраничного чтения SmartLMS')
-            offset = following
-        raise SourceError('Слишком много курсов SmartLMS')
 
-    async def _course_page(self, course_id):
-        if type(course_id) is not int or course_id <= 0:
-            raise SourceError('Проверь номер курса SmartLMS')
-        target, html = await self._request(f'{LMS}/course/view.php?id={course_id}')
-        if target.path != '/course/view.php' or target.params.get('id') != str(course_id):
-            raise SourceError('Нет доступа к странице курса SmartLMS')
-        return html
-
-    async def events(self, now):
-        events = {}
-        params = {'timesortfrom': int(now.timestamp()), 'limitnum': 100}
-        for _ in range(10):
-            page = await self._read('core_calendar_get_action_events_by_timesort', **params)
-            rows = page.get('events')
-            if not isinstance(rows, list):
-                raise SourceError('Неизвестный формат календаря SmartLMS')
-            for event in rows:
-                item = calendar_entry(event)
-                if item:
-                    events[item['id']] = item
-            if len(rows) < params['limitnum']:
-                return list(events.values())
-            last = page.get('lastid')
-            if type(last) is not int or last == params.get('aftereventid'):
-                raise SourceError('Неполный ответ календаря SmartLMS')
-            params['aftereventid'] = last
-        raise SourceError('Слишком много событий SmartLMS')
+class RemoteReader:
+    def __init__(self, credentials, client):
+        self.credentials = credentials
+        self.client = client
 
     async def snapshot(self, now, previous=None):
-        courses = await self.courses()
-        events = await self.events(now)
-        previous = {c['id']: c for c in (previous or {}).get('courses', [])}
-        limit = asyncio.Semaphore(2)
-
-        async def read(course):
-            async with limit:
-                old = previous.get(course['id'], {})
-                try:
-                    html = await self._course_page(course['id'])
-                    course['activities'] = await asyncio.to_thread(course_activities, html)
-                    course['checked'] = now.isoformat(timespec='seconds')
-                except LoginError:
-                    raise
-                except (httpx.HTTPError, ValueError) as exc:
-                    # Never reuse a course on an explicit loss of access.
-                    if isinstance(exc, httpx.TransportError) or (
-                            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500):
-                        course.update(activities=old.get('activities', []), checked=old.get('checked'))
-                    else:
-                        course['activities'] = []
-                    course['stale'] = True
-                await asyncio.sleep(.25)
-
-        await asyncio.gather(*(read(c) for c in courses))
-        return dict(courses=courses, events=events)
+        headers = {'Authorization': 'Bearer ' + self.credentials.password}
+        async with self.client.stream('GET', self.credentials.login + '/v1/snapshot', headers=headers,
+                                      follow_redirects=False, timeout=130) as response:
+            if response.status_code in (401, 403):
+                raise LoginError('Сервис SmartLMS отклонил HSE_API_TOKEN')
+            data = bytearray()
+            async for chunk in response.aiter_bytes(65536):
+                data.extend(chunk)
+                if len(data) > 8_000_000:
+                    raise SourceError('Слишком большой ответ HSE API')
+            if response.status_code == 503:
+                body = json.loads(data)
+                if isinstance(body, dict) and body.get('error') == 'sign_in_required':
+                    raise LoginError('Проверь вход в ВШЭ на стороне HSE API')
+            response.raise_for_status()
+        return validate_snapshot(json.loads(data))
 
 
-def calendar_entry(event):
-    """Action events have a sorting date. Only explicit close/due events are deadlines."""
-    from datetime import datetime
-    from .model import MOSCOW
-    if not isinstance(event, dict) or not isinstance(event.get('course'), dict):
-        raise SourceError('Неизвестный формат события SmartLMS')
-    if not event.get('visible', True):
-        return None
-    course = event['course']
-    when = event.get('timestart')
-    if (type(event.get('id')) is not int or type(course.get('id')) is not int
-            or type(when) is not int or not 0 < when < 4_102_444_800 or not event.get('name')):
-        raise SourceError('Некорректное событие SmartLMS')
-    url = module_url(event.get('url')) or module_url(event.get('viewurl'))
-    event_type = event.get('eventtype')
-    return dict(id=event['id'], title=normalize(event['name'])[:300], course_id=course['id'],
-                subject=normalize(course.get('fullname'))[:300], kind=normalize(event_type)[:40],
-                time=datetime.fromtimestamp(when, MOSCOW).isoformat(timespec='minutes'),
-                due=event_type in ('due', 'close', 'submissionend', 'assessmentend'),
-                url=url or f"{LMS}/calendar/view.php?view=day&time={when}")
-
-
-def module_url(raw):
-    if not raw or not isinstance(raw, str):
-        return None
+@asynccontextmanager
+async def open_reader(credentials):
+    if credentials.remote:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            yield RemoteReader(credentials, client)
+        return
     try:
-        target = checked_url(urljoin(LMS, raw))
-        key = target.params.get('id', '')
-        if re.fullmatch('/mod/[a-z0-9_]+/view.php', target.path) and re.fullmatch('[0-9]{1,12}', key):
-            return f'{LMS}{target.path}?id={key}'
-    except (SourceError, ValueError):
-        pass
-    return None
+        from hse_api import Credentials as Account, LoginError as Rejected
+        from hse_api.session import Reader
+    except ImportError as exc:
+        raise SourceError('Установи пакет из hse-api или укажи HSE_API_URL') from exc
 
+    class EmbeddedReader(Reader):
+        async def snapshot(self, *args, **kwargs):
+            try:
+                return await super().snapshot(*args, **kwargs)
+            except Rejected as exc:
+                raise LoginError(str(exc)) from exc
 
-def course_activities(html):
-    page = BeautifulSoup(html, 'html.parser')
-    content = page.select_one('#region-main .course-content, .course-content')
-    if content is None:
-        raise SourceError('Неизвестная разметка курса SmartLMS')
-    for tag in content.select('script, style, .accesshide, .visually-hidden, .sr-only'):
-        tag.decompose()
-    activities = []
-    for node in content.select('.activity'):
-        name = node.select_one('.instancename, .activityname')
-        anchor = node.select_one('.activityname a[href], a.aalink[href]')
-        url = module_url(anchor['href']) if anchor else None
-        if not name or not url:
-            continue
-        dates = node.select_one('.activity-dates, [data-region=activity-dates]')
-        description = node.select_one('.activity-altcontent, .activity-description, .contentafterlink')
-        section = node.find_parent(class_='section')
-        heading = section.select_one('.sectionname, .section-title') if section else None
-        activities.append(dict(title=normalize(name.get_text(' ', strip=True))[:300],
-                               kind=urlsplit(url).path.split('/')[2], url=url,
-                               section=normalize(heading.get_text(' ', strip=True))[:160] if heading else '',
-                               dates=normalize(dates.get_text(' ', strip=True))[:500] if dates else '',
-                               text=normalize(description.get_text(' ', strip=True))[:2400] if description else ''))
-        if len(activities) > 1000:
-            raise SourceError('Слишком много элементов курса SmartLMS')
-    return activities
+    async with EmbeddedReader(Account(credentials.login, credentials.password)) as reader:
+        yield reader

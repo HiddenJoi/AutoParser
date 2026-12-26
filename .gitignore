@@ -1,4 +1,7 @@
 .env
+*.log
+.ruff_cache/
+dist/
 client_secret*.json
 .venv/
 .test-deps/

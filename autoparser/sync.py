@@ -1,9 +1,11 @@
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 import httpx
-from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+
+if TYPE_CHECKING:
+    from aiogram import Bot
 
 from .catalog import CATALOG, wiki_url
 from .config import AssignmentSheet, Sheet, Sources
@@ -172,7 +174,9 @@ class Sync:
                              self.sync_grades(), self.sync_manual_assignments())
 
 
-async def deliver(database: Database, bot: Bot, owner_id: int | None, open_cohort: bool) -> None:
+async def deliver(database: Database, bot: 'Bot', owner_id: int | None, open_cohort: bool) -> None:
+    from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+
     cursor = 0
     while entries := database.pending(after=cursor):
         cursor = entries[-1]['id']

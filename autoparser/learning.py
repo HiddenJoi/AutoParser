@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS learning_tickets (
     PRIMARY KEY (user_id,id)
 );
 CREATE INDEX IF NOT EXISTS learning_ticket_exam ON learning_tickets(user_id,exam_id);
+CREATE TABLE IF NOT EXISTS learning_ticket_skills (
+    user_id INTEGER NOT NULL, ticket_id TEXT NOT NULL, skill TEXT NOT NULL,
+    PRIMARY KEY (user_id,ticket_id)
+);
+CREATE TRIGGER IF NOT EXISTS learning_delete_skill AFTER DELETE ON learning_tickets
+BEGIN
+    DELETE FROM learning_ticket_skills WHERE user_id=old.user_id AND ticket_id=old.id;
+END;
 CREATE TABLE IF NOT EXISTS learning_rounds (
     user_id INTEGER NOT NULL, id TEXT NOT NULL, exam_id TEXT NOT NULL, mode TEXT NOT NULL,
     started_at TEXT NOT NULL, deadline TEXT, sealed_at TEXT, completed_at TEXT,
@@ -67,6 +75,16 @@ CREATE TABLE IF NOT EXISTS learning_responses (
     PRIMARY KEY (user_id,round_id,ticket_id)
 );
 CREATE INDEX IF NOT EXISTS learning_revision ON learning_responses(user_id,ticket_id,tried_at DESC);
+CREATE TABLE IF NOT EXISTS learning_check_details (
+    user_id INTEGER NOT NULL, round_id TEXT NOT NULL, ticket_id TEXT NOT NULL,
+    ticket_version INTEGER NOT NULL, skill TEXT NOT NULL,
+    PRIMARY KEY (user_id,round_id,ticket_id)
+);
+CREATE TRIGGER IF NOT EXISTS learning_delete_check AFTER DELETE ON learning_responses
+BEGIN
+    DELETE FROM learning_check_details
+    WHERE user_id=old.user_id AND round_id=old.round_id AND ticket_id=old.ticket_id;
+END;
 '''
 
 COURSES = {code: entry[0] for code, entry in CATALOG.items()} | {'other': 'Другой предмет'}
@@ -115,13 +133,15 @@ def graph_resources(database, owner_id, *, items=None):
         dict(kind='item', id=row['id'], title=row['title'], course=_course(row, subjects),
              done=bool(row['completed_at'])) for row in items
     ]
-    for row in db.execute('SELECT id, title, subject FROM academic_materials WHERE user_id=?', (owner_id,)):
-        nodes.append(dict(kind='material', id=row['id'], title=row['title'], course=_course(row, subjects)))
+    for row in db.execute('SELECT id,title,subject,created_at FROM academic_materials WHERE user_id=?', (owner_id,)):
+        nodes.append(dict(kind='material', id=row['id'], title=row['title'], course=_course(row, subjects),
+                          available_at=row['created_at']))
     for doc in database.study.documents(owner_id):
         if not doc['checked'] or doc['error'] or (
                 doc['audiences'] != '*' and group not in doc['audiences'].split(',')):
             continue
-        nodes.append(dict(kind='document', id=doc['id'], title=doc['title'], course=_course(doc), pages=doc['pages']))
+        nodes.append(dict(kind='document', id=doc['id'], title=doc['title'], course=_course(doc), pages=doc['pages'],
+                          available_at=doc['checked']))
     if _has(db, 'workspace_notes'):
         for row in db.execute('SELECT id, title, course FROM workspace_notes WHERE user_id=?', (owner_id,)):
             nodes.append(dict(kind='note', id=row['id'], title=row['title'], course=row['course'] or 'other'))
@@ -303,9 +323,14 @@ class Learning:
         by_id = {topic['id']: topic for topic in topics}
         for row in self._query('''
             SELECT t.id,t.exam_id,t.title,t.prompt,t.reference,t.topic_id,t.version,
-                   a.result,a.mistake,a.tried_at,a.review_on,a.streak
-              FROM learning_tickets t LEFT JOIN learning_responses a ON a.rowid=(
-                   SELECT b.rowid FROM learning_responses b WHERE b.user_id=t.user_id AND b.ticket_id=t.id
+                   COALESCE(s.skill,'general') AS skill,a.round_id,a.result,a.mistake,a.tried_at,a.review_on,a.streak
+              FROM learning_tickets t
+              LEFT JOIN learning_ticket_skills s ON s.user_id=t.user_id AND s.ticket_id=t.id
+              LEFT JOIN learning_responses a ON a.rowid=(
+                   SELECT b.rowid FROM learning_responses b
+                   LEFT JOIN learning_check_details d
+                     ON d.user_id=b.user_id AND d.ticket_id=b.ticket_id AND d.round_id=b.round_id
+                   WHERE b.user_id=t.user_id AND b.ticket_id=t.id AND COALESCE(d.ticket_version,1)=t.version
                    AND b.result IS NOT NULL ORDER BY b.tried_at DESC, b.rowid DESC LIMIT 1)
              WHERE t.user_id=? ORDER BY t.rowid'''):
             data = dict(row)
@@ -325,9 +350,11 @@ class Learning:
         now = now_moscow()
         phase = _phase(row, now)
         answers = []
-        for entry in self._query('''SELECT ticket_id,title,prompt,reference,answer,revision,result,mistake,
-                                          tried_at,review_on FROM learning_responses
-                                     WHERE user_id=? AND round_id=? ORDER BY rowid''', identity):
+        for entry in self._query('''SELECT a.ticket_id,title,prompt,reference,answer,revision,result,mistake,
+                                          tried_at,review_on,COALESCE(d.skill,'general') AS skill
+                                     FROM learning_responses a LEFT JOIN learning_check_details d
+                                       ON d.user_id=a.user_id AND d.ticket_id=a.ticket_id AND d.round_id=a.round_id
+                                     WHERE a.user_id=? AND a.round_id=? ORDER BY a.rowid''', identity):
             answer = dict(entry)
             if phase == 'active':
                 answer.pop('reference')
@@ -434,6 +461,7 @@ class Learning:
         exam_id = _text(data, 'exam_id', 64)
         exam = self._exam(exam_id)
         self._inactive(exam_id)
+        skill = _choice(data, 'skill', ('general', 'theory', 'problem')) if 'skill' in data else None
         fields = (_text(data, 'title', 160), _text(data, 'prompt', 2000, False),
                   _text(data, 'reference', 2000, False), _text(data, 'topic_id', 64, False) or None)
         if fields[3] and self._row('topics', fields[3])['course'] != exam['course']:
@@ -448,6 +476,8 @@ class Learning:
         else:
             identity = uuid4().hex
             self._query('INSERT INTO learning_tickets VALUES(?,?,?,?,?,?,?,1)', identity, exam_id, *fields)
+        if skill:
+            self._query('INSERT OR REPLACE INTO learning_ticket_skills VALUES(?,?,?)', identity, skill)
         return {'id': identity}
 
     def _remove(self, data):
@@ -478,7 +508,9 @@ class Learning:
         self._exam(exam)
         self._inactive(exam)
         mode = _choice(data, 'mode', ('ticket', 'mock'))
-        tickets = self._query('SELECT * FROM learning_tickets WHERE user_id=? AND exam_id=?', exam).fetchall()
+        tickets = self._query('''SELECT t.*,COALESCE(s.skill,'general') AS skill FROM learning_tickets t
+                                 LEFT JOIN learning_ticket_skills s ON s.user_id=t.user_id AND s.ticket_id=t.id
+                                 WHERE t.user_id=? AND t.exam_id=?''', exam).fetchall()
         if not tickets:
             raise SourceError('Добавь хотя бы один билет.')
         deadline = None
@@ -498,6 +530,8 @@ class Learning:
         self.db.executemany('''INSERT INTO learning_responses(user_id,round_id,ticket_id,title,prompt,reference)
                                VALUES(?,?,?,?,?,?)''', [(self.owner, identity, row['id'], row['title'], row['prompt'],
                                                        row['reference']) for row in chosen])
+        self.db.executemany('INSERT INTO learning_check_details VALUES(?,?,?,?,?)', [
+            (self.owner, identity, row['id'], row['version'], row['skill']) for row in chosen])
         return {'id': identity}
 
     def _training(self, data, now, action):
@@ -535,15 +569,20 @@ class Learning:
             raise web.HTTPConflict(reason='Самопроверка ещё не началась или билет уже оценён.')
         result = _choice(data, 'result', ('ready', 'practice'))
         mistake = _text(data, 'mistake', 600, False)
-        previous = self._query('''SELECT streak FROM learning_responses WHERE user_id=? AND ticket_id=?
-                                  AND result IS NOT NULL ORDER BY tried_at DESC, rowid DESC LIMIT 1''', ticket).fetchone()
+        current = self._row('tickets', ticket)
+        previous = self._query('''SELECT a.streak FROM learning_responses a
+                                  LEFT JOIN learning_check_details d
+                                    ON d.user_id=a.user_id AND d.ticket_id=a.ticket_id AND d.round_id=a.round_id
+                                  WHERE a.user_id=? AND a.ticket_id=? AND COALESCE(d.ticket_version,1)=?
+                                  AND a.result IS NOT NULL ORDER BY a.tried_at DESC, a.rowid DESC LIMIT 1''',
+                               ticket, current['version']).fetchone()
         streak = (previous['streak'] if previous else 0) + 1 if result == 'ready' else 0
         delay = (1, 1, 3, 7, 14, 30)[min(streak, 5)]
         review = (now.date() + timedelta(days=delay)).isoformat()
         self.db.execute('''UPDATE learning_responses SET result=?,mistake=?,tried_at=?,streak=?,review_on=?
                            WHERE user_id=? AND round_id=? AND ticket_id=?''',
                         (result, mistake, now.isoformat(), streak, review, self.owner, identity, ticket))
-        topic = self._row('tickets', ticket)['topic_id']
+        topic = current['topic_id']
         if topic:
             self.db.execute('UPDATE learning_topics SET mastery=?,updated_at=?,version=version+1 WHERE user_id=? AND id=?',
                             (result, now.isoformat(), self.owner, topic))

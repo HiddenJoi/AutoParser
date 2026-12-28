@@ -212,6 +212,49 @@ class LearningTests(TestCase):
         self.assertEqual(self.learning.errors(topic)['errors'][0]['mistake'], 'Забыл условие')
         self.assertEqual(self.learning.session(identity)['phase'], 'finished')
 
+    def test_skill_is_versioned_and_prior_evidence_cannot_score_a_new_question(self):
+        exam = self.exam()
+        topic = self.topic()
+        with self.assertRaises(SourceError):
+            self.ticket(exam, skill='invented')
+        ticket = self.ticket(exam, topic_id=topic, skill='theory')
+        first = self.write('start', exam_id=exam, mode='ticket')['id']
+        self.assertEqual(self.learning.session(first)['answers'][0]['skill'], 'theory')
+        self.write('seal', id=first)
+        self.write('grade', id=first, ticket_id=ticket, result='ready')
+        previous = self.learning.overview()['tickets'][0]
+        self.assertEqual((previous['round_id'], previous['skill'], previous['result']), (first, 'theory', 'ready'))
+        self.ticket(exam, 'Вычисли предел', topic_id=topic, skill='problem', id=ticket, version=1)
+        current = self.learning.overview()['tickets'][0]
+        self.assertEqual(current['skill'], 'problem')
+        for key in ('round_id', 'result', 'review_on', 'streak'):
+            self.assertIsNone(current[key])
+        self.assertEqual(self.learning.session(first)['answers'][0]['skill'], 'theory')
+        second = self.write('start', exam_id=exam, mode='ticket')['id']
+        self.write('seal', id=second)
+        self.write('grade', id=second, ticket_id=ticket, result='ready')
+        self.assertEqual(self.learning.overview()['tickets'][0]['streak'], 1)
+        self.assertEqual(self.other.overview()['tickets'], [])
+        self.write('remove', kind='exam', id=exam, version=1)
+        for table in ('learning_ticket_skills', 'learning_check_details'):
+            self.assertEqual(self.db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
+
+    def test_legacy_untyped_responses_survive_schema_reapplication(self):
+        exam = self.exam()
+        ticket = self.ticket(exam)
+        session = self.write('start', exam_id=exam, mode='ticket')['id']
+        self.write('seal', id=session)
+        self.write('grade', id=session, ticket_id=ticket, result='practice', mistake='Ошибка')
+        with self.db:
+            self.db.execute('DELETE FROM learning_check_details')
+            self.db.executescript(SCHEMA)
+        record = self.learning.overview()['tickets'][0]
+        self.assertEqual((record['skill'], record['result'], record['mistake']), ('general', 'practice', 'Ошибка'))
+        active = self.write('start', exam_id=exam, mode='ticket')['id']
+        self.assertIsNone(self.learning.overview()['tickets'][0]['mistake'])
+        self.write('discard', id=active)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM learning_check_details').fetchone()[0], 0)
+
     def test_repetition_streak_resets_and_history_retains_ticket_snapshot(self):
         exam = self.exam()
         topic = self.topic()

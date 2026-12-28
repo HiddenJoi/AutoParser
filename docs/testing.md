@@ -15,6 +15,22 @@ python -m coverage json -o dist/coverage-python.json
 
 Первый запуск создаёт свежий файл измерений. Второй добавляет в него тесты отдельного сервиса HSE API. В отчёте `coverage.py` столбец Cover объединяет исполняемые строки и переходы по условиям. В JSON их можно посмотреть отдельно по ключам `percent_statements_covered` и `percent_branches_covered` либо рассчитать из счётчиков.
 
+## Регрессии ежедневного плана и помощника
+
+Для проверки обновления SQLite, пропавших событий SmartLMS, слияния карточек, источников, очереди уведомлений и планирования запусти следующие команды из корня проекта.
+
+```powershell
+python -m unittest discover -s tests -p test_feature_migrations.py
+python -m unittest discover -s tests -p test_daily_agenda.py
+python -m unittest discover -s tests -p test_notification_store.py
+python -m unittest discover -s tests -p test_schedule.py
+python -m evals.offline_gate
+node tests/schedule_model.cjs
+node tests/daily_agenda.cjs
+```
+
+Для последней команды нужен браузер из следующего раздела о Chromium. Сценарий использует локальный сервер, тестовую подпись и ширину экрана от 320 пикселей. [Контрольная выборка](../evals/README.md) содержит 120 проверок фактов, чисел и доступа. Тот же набор запускается в GitHub Actions при push и pull request. Качество генерации реальной модели проверяется отдельно.
+
 ## Экспорт в Anki
 
 `python -m unittest discover -s tests -p test_anki_export.py -v` проверяет состав пакета, фильтры, права доступа и отзыв разрешения во время экспорта. Для проверки импорта и повторного импорта установите в тестовое окружение движок Anki командой `python -m pip install anki==26.11`. Тест создаёт отдельную временную коллекцию. Без движка пропускается только проверка импорта. Сценарий `node tests/studio_flows.cjs` скачивает файл через Mini App после оценки карточки.

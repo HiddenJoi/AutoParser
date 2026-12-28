@@ -95,6 +95,7 @@ def add_hse_routes(app, database, owner_id, json_object, *, ai=None):
         if not group:
             raise SourceError('Укажи группу через /group или параметр group')
         data, meta = _snapshot(library, 'schedule:' + group.split('-')[0])
+        data.pop('released', None)
         return web.json_response({**meta, **data, 'requested_group': group})
 
     async def documents(request):

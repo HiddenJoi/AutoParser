@@ -221,7 +221,7 @@ def _fragments(candidates, budget, *, expanded=False):
     return sources, FILE_PREFIX + _json(snippets) + QUESTION_PREFIX
 
 
-async def chat_answer(ai, question, history, files, detailed=False, *, provider='local'):
+async def chat_answer(ai, question, history, files, detailed=False, *, provider='local', before_call=None):
     """Use only server-selected chat data. Provider errors propagate for a retry."""
     if provider not in ('local', 'api'):
         raise SourceError('Выбери локальную модель или API.')
@@ -264,6 +264,9 @@ async def chat_answer(ai, question, history, files, detailed=False, *, provider=
             raise SourceError('Вопрос не помещается в контекст локальной модели. Сократи текст.')
         messages = [dict(role='system', content=instructions), *_history(history, budget),
                     dict(role='user', content=prompt)]
+        # File ranking yields to other tabs. Check again immediately before inference.
+        if before_call:
+            before_call()
         reply = await ai.chat(messages, max_tokens=max_tokens)
         if external:
             return {**answer_payload(reply, sources, ai.model, markdown=True), 'status': 'answered',

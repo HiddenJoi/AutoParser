@@ -16,14 +16,20 @@ async function run() {
 
   const empty = await api('/api/chats', {}, 'POST');
   const path = '/api/chats/' + empty.id;
-  const upload = (name, text) => api(path + '/files', {}, 'POST', new File([text], name));
+  let revision = empty.revision;
+  const upload = async (name, text) => {
+    const { revision: next, ...file } = await api(path + '/files', {}, 'POST', new File([text], name),
+      new URLSearchParams({ revision }));
+    revision = next;
+    return file;
+  };
   const attach = await upload('Тема.md', 'Число итераций');
   assert.deepEqual(Object.keys(attach).sort(), ['filename', 'id', 'size']);
   await assert.rejects(upload('пустой.txt', '  '), /непустой/);
   await assert.rejects(upload('файл.pdf', 'PDF'), /в макете/i);
   await assert.rejects(upload('длинный.txt', 'x'.repeat(1024 ** 2 + 1)), /1 МБ/);
   await api(path + '/rename', { title: '  Практикум  ' }, 'POST');
-  const attached = await send({ conversation_id: empty.id, question: 'Что в файле?' });
+  const attached = await send({ conversation_id: empty.id, revision, question: 'Что в файле?' });
   assert.equal(attached.title, 'Практикум');
   assert.doesNotMatch(attached.answer, /двоичного/);
   assert.match(attached.answer, /Число итераций/);
@@ -32,15 +38,16 @@ async function run() {
   assert.equal(detail.turn_count, 1);
   assert.deepEqual(detail.files, [attach]);
   assert.equal(detail.turns[0].files[0].id, attach.id);
-  await api(path + '/files/' + attach.id + '/delete', {}, 'POST');
-  const next = await send({ conversation_id: empty.id, question: 'А ещё?' });
+  const detached = await api(path + '/files/' + attach.id + '/delete', { revision: attached.revision }, 'POST');
+  const next = await send({ conversation_id: empty.id, revision: detached.revision, question: 'А ещё?' });
   assert.match(next.answer, /Что в файле/);
   assert.doesNotMatch(next.answer, /Число итераций/);
   assert.equal(next.sources.length, 0);
+  revision = next.revision;
   for (let i = 0; i < 5; ++i) await upload(i + '.tex', 'x');
   await assert.rejects(upload('ещё.txt', 'x'), /пяти/);
 
-  const reply = await send({ conversation_id: first.conversation_id, question: 'Продолжай.' });
+  const reply = await send({ conversation_id: first.conversation_id, revision: first.revision, question: 'Продолжай.' });
   assert.match(reply.answer, /двоичного поиска/);
   assert.deepEqual((await list()).map(row => row.turn_count), [2, 2]);
   assert.deepEqual((await list()).map(row => row.file_count), [0, 5]);

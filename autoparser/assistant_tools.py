@@ -131,8 +131,13 @@ class StudyTools:
             begin = begin.replace(second=0, microsecond=0) + timedelta(minutes=1)
         end = begin + timedelta(minutes=minutes)
         items = self.items(course)
+        from .agenda import prioritize_calendar
+        from .schedule_routes import planning_week
+        calendar = planning_week(self.db, self.uid, now)
+        if not self.model_scope:
+            prioritize_calendar(calendar, self.db, self.sources, self.uid, self.personal_owner)
         data = make_plan(items, [{'start': begin.strftime('%Y-%m-%dT%H:%M'), 'end': end.strftime('%Y-%m-%dT%H:%M')}],
-                         focus=self.focus, now=now)
+                         focus=self.focus, now=now, calendar=calendar)
         ids = {b['id'] for b in data['blocks']}
         for i in items:
             if i['id'] in ids:

@@ -41,6 +41,7 @@ const demo = scheduleDemo({ state, items, courses, today, day, group:'262-1' });
 const controller = window.controller = new AbortController();
 window.moves = [];
 await mountSchedule({
+  params: location.search === '?budget' ? { autoPlan: true, budgetMinutes: 70, priorityId: 'task-4' } : {},
   root: document.querySelector('main'), signal: controller.signal, element, button, icon: () => element('i', 'icon'),
   go: (page,params) => moves.push({ page, params }), notify: text => moves.push(text),
   api: async (path, {body}) => {
@@ -191,6 +192,24 @@ async function run() {
     await click('Событие');
     await page.evaluate(() => controller.abort());
     await dialog.waitFor({ state: 'hidden' });
+    await page.goto('https://fixture.test/?budget');
+    await dialog.getByText(/Сегодня · до 1 ч 10 мин работы/).waitFor();
+    assert.match(await dialog.locator('.sch-option').first().textContent(), /Задачи на графы/);
+    assert.match(await dialog.textContent(), /Выбрано 1 ч 10 мин/);
+    await click('Отмена', dialog);
+    const original = await events();
+    await page.evaluate(() => { items[0].deadline = '2026-12-26T14:00+03:00'; });
+    await click('Обновить');
+    await click('Подобрать перенос');
+    await dialog.getByText(/Новое время/).waitFor();
+    await click('Отмена', dialog);
+    assert.deepEqual(await events(), original);
+    await click('Подобрать перенос');
+    await click('Перенести', dialog);
+    const moved = await events();
+    assert.equal(moved.length, original.length);
+    assert.equal(moved[0].version, 2);
+    assert.ok(moved[0].end <= '2026-12-26T14:00+03:00');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

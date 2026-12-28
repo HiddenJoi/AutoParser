@@ -6,6 +6,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
 
+from .agenda import add_agenda_routes, dashboard
 from .catalog import CATALOG
 from .config import Sources
 from .focus import Focus
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 STATIC_PATHS = (
     '/', '/index.html', '/app.js', '/style.css', '/config.js', '/SourceSans3.woff2', '/SourceSans3-LICENSE.txt',
     '/studio.js', '/studio.css', '/desk.js', '/desk.css', '/focus.js', '/markup.js',
+    '/grades.js', '/week-plan.js', '/chat-history.js', '/learning-mastery.js', '/learning-exams.js', '/agenda.js', '/agenda.css',
     '/route.js', '/obsidian.js', '/flashcards.js', '/layers.js',
     '/schedule.js', '/schedule.css', '/learning.js', '/learning.css', '/graph.js', '/performance.js', '/performance.css',
     '/changes.js', '/changes.css', '/offline', '/offline.html', '/offline.js', '/offline-sw.js', '/offline.css',
@@ -127,6 +129,7 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
         items = database.academic.items(owner_id)
         return web.json_response({'group': user['audience'] if user else None,
                                   'items': items,
+                                  'dashboard': dashboard(database, sources, owner_id, personal_owner_id, items),
                                   'active': Focus(database, owner_id).visible_session({x['id']: x for x in items}),
                                   'changes': database.academic.changes(owner_id, limit=5)})
 
@@ -142,6 +145,12 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
         if not item:
             raise web.HTTPNotFound()
         return web.json_response({'item': item, 'changes': database.academic.changes(owner_id, identity=identity)})
+
+    async def item_history(request: web.Request) -> web.Response:
+        identity = request.match_info['id']
+        if not any(item['id'] == identity for item in database.academic.items(owner_id, separate=True)):
+            raise web.HTTPNotFound()
+        return web.json_response({'changes': database.academic.changes(owner_id, identity=identity)})
 
     async def item_status(request: web.Request) -> web.Response:
         body = await json_object(request)
@@ -193,7 +202,9 @@ def make_miniapp(database: Database, sources: Sources, token: str, owner_id: int
     app.router.add_get('/api/agenda', agenda, allow_head=False)
     app.router.add_get('/api/changes', changes, allow_head=False)
     app.router.add_get('/api/items/{id}', item_detail, allow_head=False)
+    app.router.add_get('/api/items/{id}/history', item_history, allow_head=False)
     app.router.add_post('/api/items/{id}/status', item_status)
+    add_agenda_routes(app, database, sources, owner_id, personal_owner_id, json_object)
     add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, json_object)
     add_hse_routes(app, database, owner_id, json_object, ai=ai)
     add_graph_routes(app, database, owner_id, json_object)

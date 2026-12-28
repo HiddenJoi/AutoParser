@@ -53,6 +53,10 @@ async function open(browser, width = 1280) {
     window.modelTags = tags;
     window.graphCalls = 0;
     const api = async (path, { body } = {}) => {
+      if (path === '/api/study-digest') return { pending: false, now: new Date().toISOString(), notes: [{
+        source_id: 'latest', source_kind: 'document', title: 'Лекция о пределах', course: 'calculus',
+        cards: [{ id: 'flash', version: 0, front: 'Что такое предел?', back: 'Определение', intervals: [1, 10, 1440, 5760] }],
+      }] };
       if (path === '/api/graph-ai') {
         if (body) {
           if (body.reject) rejected.add(body.key);
@@ -279,6 +283,72 @@ async function graphInteraction(browser) {
   await page.close();
 }
 
+async function mastery(browser) {
+  const { page, errors } = await open(browser, 320);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const width = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await page.evaluate(() => window.mount('exams', { study: 'mastery', course: 'calculus' }));
+  await page.getByText('Пока нет свежих проверок').waitFor();
+  await page.getByText('Сначала изучить', { exact: true }).waitFor();
+  await page.getByText('Пора повторить · 1', { exact: true }).waitFor();
+  await width();
+  await page.getByLabel('Предмет подготовки', { exact: true }).selectOption('cpp');
+  await page.getByText('Указатели', { exact: true }).first().waitFor();
+  assert.equal(await page.getByText('Пределы', { exact: true }).count(), 0);
+  await page.evaluate(() => window.mount('exams', { study: 'errors', course: 'calculus' }));
+  await page.getByText('Повторить порядок кванторов.', { exact: true }).waitFor();
+  await width();
+  await click('Объяснить ошибку и дать похожие задачи');
+  const [route, draft] = await page.evaluate(() => window.lastRoute);
+  assert.equal(route, 'assistant');
+  assert.equal(draft.course.course, 'calculus');
+  assert.match(draft.question, /Повторить порядок кванторов/);
+  await click('Проверить · Односторонние пределы');
+  await page.locator('.lr-answer h2').getByText('Односторонние пределы', { exact: true }).waitFor();
+  await click('Сдать на самопроверку');
+  await click('Знаю');
+  await click('К билетам');
+  await click('Освоение тем');
+  await page.getByText('0% – 100%', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    window.state.tickets[0].review_on = tomorrow;
+    Object.assign(window.state.tickets[3], { result: 'ready', review_on: tomorrow });
+    return window.mount('exams', { study: 'mastery', course: 'calculus' });
+  });
+  await page.getByText('25% – 75%', { exact: true }).waitFor();
+  await page.getByText(/Актуальные самопроверки билетов · 3 из 4/).waitFor();
+  await width();
+  await page.evaluate(() => {
+    window.state.documents.push(
+      { id: 'old', title: 'Лекция 1', course: 'calculus', checked: '2026-01-01' },
+      { id: 'latest', title: 'Лекция о пределах', course: 'calculus', checked: '2026-01-04' },
+      { id: 'foreign', title: 'Лекция о C++', course: 'cpp', checked: '2026-01-05' });
+    return window.mount('exams', { study: 'recent', course: 'calculus' });
+  });
+  assert.deepEqual(await page.locator('.lr-deck strong').allTextContents(), ['Лекция о пределах', 'Лекция 1']);
+  await width();
+  await button('Читать').first().click();
+  assert.deepEqual(await page.evaluate(() => window.lastRoute), ['materials', { documentId: 'latest' }]);
+  await button('Проверить по карточкам').first().click();
+  await page.getByText('Что такое предел?').waitFor();
+  await click('Показать ответ');
+  await page.getByText('Определение', { exact: true }).waitFor();
+  await click('Закрыть');
+  await page.evaluate(() => {
+    window.state.learningLinks.push({ topic_id: 'topic-limits', kind: 'document', target_id: 'latest' });
+    return window.mount('exams', { study: 'mastery', course: 'calculus' });
+  });
+  await page.locator('.lr-linked-cards summary').first().click();
+  await page.getByText('Всего 1 · новых 1 · повторить 0', { exact: true }).waitFor();
+  await click('Лекция о пределах');
+  await page.getByText('Что такое предел?').waitFor();
+  await click('Закрыть');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE });
   try {
@@ -447,6 +517,7 @@ async function run() {
     await label('Тег ИИ').selectOption('');
     assert.ok(Number(await canvas.getAttribute('data-inferred')) > 0);
     assert.deepEqual(errors, []);
+    await mastery(browser);
     await largeGraph(browser);
     await graphInteraction(browser);
     console.log('Learning flows passed');

@@ -60,6 +60,63 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         return (await response.json())['active']
 
+    async def test_deadline_change_partial_credit_and_confirmed_move_across_weeks(self):
+        with self.db.connection:
+            self.db.academic.apply(OWNER, 'work', dict(title='Отчёт', subject='C++', duration=100,
+                                                       deadline='2026-12-29'), '')
+        late = event(item_id='work', start='2026-12-28T09:00+03:00', end='2026-12-28T09:40+03:00')
+        await self.post({'save': [event(item_id='work'), late]})
+        before = await self.week()
+        self.assertEqual(before['usable'], {'work': 100})
+        with self.db.connection:
+            self.db.academic.apply(OWNER, 'edit', dict(deadline=FIRST + 'T06:25Z'), '',
+                                   self.db.academic.get(OWNER, 'work'))
+        result = await self.week()
+        self.assertEqual(result['allocated'], {'work': 100})
+        self.assertEqual(result['usable'], {'work': 25})
+        self.assertEqual(result['items'][0]['remaining_minutes'], 75)
+        self.assertEqual([x['unusable_minutes'] for x in result['misplaced']], [35, 40])
+        self.assertNotEqual(before['plan_version'], result['plan_version'])
+        moved = late | dict(start=FIRST + 'T08:10+03:00', end=FIRST + 'T08:50+03:00', version=1)
+        batch = dict(save=[moved], week_start=FIRST, plan_version=result['plan_version'])
+        await self.post(batch, 409)
+        moved['move'] = True
+        await self.post(batch | dict(plan_version=before['plan_version']), 409)
+        await self.post(batch)
+        await self.post(batch)
+        self.assertEqual((await self.week())['usable'], {'work': 65})
+        self.assertEqual((await self.week('2026-12-28'))['events'], [])
+
+    async def test_manual_windows_share_progress_reservations_travel_and_daily_limit(self):
+        with self.db.connection:
+            self.db.academic.apply(OWNER, 'work', dict(title='Эссе', subject='C++', duration=120), '')
+            self.db.academic.apply(OWNER, 'due', dict(title='Отчёт', subject='C++', duration=30, deadline=FIRST), '')
+        lesson = dict(date=FIRST, beginLesson='10:00', endLesson='11:00', discipline='Анализ',
+                      kindOfWork='Лекция', lecturer='', auditorium='А-101', building='Покровка')
+        self.db.study.save('schedule:262', dict(start=FIRST, end=LAST, lessons=[lesson]))
+        await self.post(dict(start='09:00', end='19:00', commute=30, limit=80), path='preferences')
+        await self.post({'save': [event(item_id='work', start=FIRST + 'T12:00+03:00', end=FIRST + 'T12:20+03:00'),
+                                  event(start=FIRST + 'T09:00+03:00', end=FIRST + 'T09:10+03:00'),
+                                  event(item_id='work', start='2026-12-20T12:00+03:00',
+                                        end='2026-12-20T12:30+03:00')]})
+
+        async def plan():
+            window = dict(start=FIRST + 'T08:00', end=FIRST + 'T19:00')
+            resp = await self.client.post('/api/plan', headers=self.headers, json=dict(windows=[window]))
+            self.assertEqual(resp.status, 200)
+            return await resp.json()
+
+        active = await self.timer('work', 'start')
+        self.assertEqual((await plan())['blocks'], [])
+        await self.timer('work', 'finish', active, 10)
+        result = await plan()
+        self.assertEqual([(b['start'][11:16], b['minutes']) for b in result['blocks']],
+                         [('09:10', 20), ('11:30', 30)])
+        self.assertEqual({row['id']: row['remaining'] for row in result['unplanned']}, {'due': 30, 'work': 40})
+        task = next(item for item in (await self.week())['items'] if item['id'] == 'work')
+        self.assertEqual((task['remaining_minutes'], task['missed_minutes']), (90, 20))
+        self.assertEqual(len((await self.week())['events']), 2)
+
     async def test_focus_estimates_require_two_finished_works_and_never_rewrite_manual_blocks(self):
         with self.db.connection:
             for key in ('a', 'b', 'c', 'manual'):
@@ -127,6 +184,15 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         changed = original['events'][0] | {'end': FIRST + 'T09:50+03:00'}
         await self.post(dict(save=[changed], plan_version=latest['plan_version'], week_start=FIRST), 409)
         self.assertEqual((await self.week())['events'], latest['events'])
+
+    async def test_expired_preview_does_not_save_a_block_that_already_started(self):
+        with self.db.connection:
+            self.db.academic.apply(OWNER, 'work', dict(title='Отчёт', subject='C++', duration=60), '')
+        original = await self.week()
+        self.clock = NOW + timedelta(hours=1, minutes=5)
+        batch = dict(save=[event(item_id='work')], plan_version=original['plan_version'], week_start=FIRST)
+        await self.post(batch, 409)
+        self.assertEqual((await self.week())['events'], [])
 
     async def test_only_owner_and_strict_inputs(self):
         for headers, status in [({}, 401), ({'Authorization': 'tma ' + signed_data(OTHER)}, 403)]:

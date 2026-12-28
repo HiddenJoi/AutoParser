@@ -108,7 +108,8 @@ async function run() {
     const summary = name => page.locator('summary', { hasText: name });
     await page.goto(origin);
     await button('Спросить').click();
-    assert.equal(await page.locator('.question-examples button').count(), 4);
+    assert.deepEqual(await page.locator('.question-examples button').allTextContents(),
+      ['Расписание', 'SmartLMS', 'Учебный офис', 'Файлы курса', 'План на два часа', 'Влияние на итог']);
     await page.getByLabel('Вопрос', { exact: true }).fill('Что такое $A$?');
     await button('Получить ответ').click();
     await summary('Открыть материал «' + title + '»').click();

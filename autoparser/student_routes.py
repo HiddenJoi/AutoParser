@@ -8,6 +8,8 @@ from datetime import date
 from aiohttp import web
 
 from .academic import item_id
+from .agenda import prioritize_calendar, study_actions
+from .hse_answers import private_question
 from .assistant_chat import Conversations, StudyAssistant
 from .assistant_lookup import search_terms
 from .answer_format import answer_payload
@@ -192,7 +194,13 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
             return await chat_turn(body)
         if 'provider' in body or 'api_model' in body:
             raise web.HTTPBadRequest(reason='Выбор модели доступен только в «Чате с ИИ».')
-        return web.json_response(await conversations.turn(owner_id, body, study_assistant.answer))
+        async def answer(data, state):
+            result = await study_assistant.answer(data, state)
+            if private_question(data['question'].strip().casefold()):
+                return result
+            return study_actions(database, sources, owner_id, personal_owner_id, data, state, result)
+
+        return web.json_response(await conversations.turn(owner_id, body, answer))
 
     async def notices(request):
         if request.method == 'POST':
@@ -211,11 +219,14 @@ def add_student_routes(app, database, sources, owner_id, personal_owner_id, ai, 
                                                os.getenv('STUDENT_GRADING_POLICY', '').strip(), body))
 
     async def plan(request):
+        from .schedule_routes import planning_week
+
         body = await json_object(request)
         focus = body.get('focus')
-        if focus and not state.get(owner_id, focus):
+        calendar = prioritize_calendar(planning_week(database, owner_id), database, sources, owner_id, personal_owner_id)
+        if focus and not any(item['id'] == focus for item in calendar['items']):
             raise web.HTTPNotFound()
-        return web.json_response(make_plan(state.items(owner_id), body.get('windows'), focus=focus))
+        return web.json_response(make_plan(calendar['items'], body.get('windows'), focus=focus, calendar=calendar))
 
     async def resolve_deadline(request):
         body = await json_object(request)

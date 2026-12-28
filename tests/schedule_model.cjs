@@ -61,12 +61,17 @@ async function checkPreview() {
     assert.throws(() => save({ ...batch, save: [{ ...slot, id: 'duplicate' }] }), { status: 409 });
     assert.equal(state.scheduleEvents.length, 3);
     assert.equal(get().allocated.manual, 45);
+    items[3].deadline = today + 'T17:10+03:00';
+    const changed = get();
+    assert.equal(changed.usable.manual, 10);
+    assert.equal(changed.items[3].remaining_minutes, 35);
+    assert.equal(changed.misplaced[0].unusable_minutes, 35);
   } finally { Date.now = originalNow; }
 }
 
 async function run() {
   await checkPreview();
-  const { buildSchedule, proposeSchedule, exportCalendar } = await import('../miniapp/public/schedule.js');
+  const { buildSchedule, proposeSchedule, planWindows, exportCalendar } = await import('../miniapp/public/schedule.js');
   const first = '2026-12-21';
   const date = '2026-12-22';
   const now = new Date('2026-12-21T21:40Z'); // Tuesday in Moscow, Monday in UTC.
@@ -110,7 +115,44 @@ async function run() {
   assert.equal(thursday.unknownExam, true);
   assert.equal(saturday.trusted, false);
 
+  const updated = { ...data, timetable: { ...data.timetable,
+    released: [[date, '13:25', '15:00'], ['2026-12-24', '14:00', '15:00']] } };
+  const changed = buildSchedule(updated, first, now);
+  // Travel ends at 13:50. Ten minutes until the saved block is too short to suggest.
+  assert.deepEqual(changed[1].released, [{ date, start: 855, end: 900 }]);
+  assert.deepEqual(changed[3].released, []); // Exam of unknown length.
+  updated.timetable.stale = true;
+  assert.deepEqual(buildSchedule(updated, first, now)[1].released, []);
+  const tied = { ...data, items: [
+    { id: 'plain', duration: 20, deadline: '2026-12-25' },
+    { id: 'required', duration: 20, deadline: '2026-12-25', priority: 1 },
+    { id: 'earlier', duration: 20, deadline: '2026-12-24' },
+  ] };
+  assert.deepEqual(proposeSchedule(tied, days).proposals.map(p => p.task.id), ['earlier', 'required', 'plain']);
+
   const plan = proposeSchedule(data, days);
+  const adaptive = { ...data, exams: [], events: [], allocated: { essay: 30 }, usable: { essay: 0 },
+    misplaced: [{ id: 'late', item_id: 'essay', minutes: 30, unusable_minutes: 30 }],
+    items: [{ id: 'essay', duration: 30, deadline: date + 'T12:00+03:00' },
+      { id: 'exam', exam_id: 'task:exam', duration: 135, deadline: '2026-12-26' },
+      { id: 'missing', duration: 50, missing_since: first }, { id: 'duplicate', duration: 20, duplicate_conflict: true }],
+    timetable: { ...data.timetable, lessons: [] } };
+  const studyDays = buildSchedule(adaptive, first, now);
+  const distributed = proposeSchedule(adaptive, studyDays);
+  assert.equal(distributed.proposals[0].move.id, 'late');
+  assert.deepEqual(distributed.proposals.slice(1).map(row => row.date), [date, '2026-12-23', '2026-12-24']);
+  assert.deepEqual(distributed.skipped.map(row => row.task.id), ['missing', 'duplicate']);
+  const budget = proposeSchedule(adaptive, studyDays, false, { budgetMinutes: 65, priorityId: 'exam' });
+  assert.equal(budget.proposals[0].task.id, 'exam');
+  assert.equal(budget.proposals.reduce((sum, p) => sum + p.end - p.start, 0), 65);
+  assert.ok(budget.proposals.every(row => row.date === date));
+  assert.deepEqual(proposeSchedule(adaptive, studyDays, false, { budgetMinutes: 2.5 }), distributed);
+  const window = { start: date + 'T09:30', end: date + 'T10:20' };
+  const manual = planWindows(adaptive, date, [window], 'exam', now);
+  assert.deepEqual(manual.blocks.map(row => [row.id, row.minutes]), [['exam', 45]]);
+  assert.equal(manual.blocks[0].start, date + 'T09:30+03:00');
+  assert.throws(() => planWindows(adaptive, date, [window, window], 'exam', now));
+  assert.throws(() => planWindows(adaptive, date, [{ ...window, end: date + 'T25:00' }], 'exam', now));
   const withPastWork = (duration, count, similar, focused = 0, planned = 0, active = false) => {
     const item = { id: 'history', duration, estimate: { minutes: 25, count, similar },
       focused_minutes: focused, focus_active: active };

@@ -79,6 +79,22 @@ async function run() {
     await button('Выполнено').waitFor();
     await button('В графе').click();
     await page.locator('.lr-inspector h2').filter({hasText: 'Пределы'}).waitFor();
+    build(sample);
+    await page.reload();
+    await page.locator('.daily-brief').getByText(/В плане/).waitFor();
+    const lab = page.locator('.agenda-card').filter({hasText:'Лабораторная № 4'});
+    await lab.locator('.brief-options summary').click();
+    await lab.getByRole('button', {name:'Влияние на оценку'}).click();
+    await page.getByText('Итог уже опубликован.', {exact:true}).waitFor();
+    await page.getByRole('dialog').getByLabel('Период').selectOption('Семестр 1');
+    await page.getByLabel('Компонент формулы').selectOption('lab');
+    await button('Связать с оценкой').click();
+    await lab.locator('.brief-ok').filter({hasText:'Итог лабораторных'}).waitFor();
+    await button('Спросить').click();
+    await button('План на два часа').click();
+    await button('Проверить план на сегодня · 120 мин').click();
+    await page.getByRole('dialog').getByText(/Сегодня · до 2 ч работы/).waitFor();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
     assert.deepEqual(errors, []);
     console.log('Passed standalone graph, clock-based reviews, focus discard and reopen.');
   } finally {

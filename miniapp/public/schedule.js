@@ -17,6 +17,7 @@ const dateLabel = (value, options = { day: 'numeric', month: 'long' }) =>
 const dateTimeLabel = value => !value ? 'Без срока' : dateLabel(wallTime(value).slice(0, 10)) +
   (value.length === 10 ? '' : ', ' + wallTime(value).slice(11));
 const validDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && shifted(date, 0) === date;
+const validBudget = value => Number.isInteger(value) && value > 0 && value <= 1440;
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const labels = { lesson: 'Пара', exam: 'Экзамен', deadline: 'Срок', study: 'Подготовка', personal: 'Личное', travel: 'Дорога' };
 
@@ -70,7 +71,7 @@ export function buildSchedule(data, first, now = new Date()) {
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = shifted(first, index);
     const covered = !!timetable && timetable.start <= date && date <= timetable.end;
-    return { date, covered, trusted: covered && !timetable.stale, events: [], markers: [], warnings: [] };
+    return { date, today: date === today, covered, trusted: covered && !timetable.stale, events: [], markers: [], warnings: [] };
   });
   const calendar = new Map(days.map(day => [day.date, day]));
   for (const lesson of lessons(timetable?.lessons || [])) calendar.get(lesson.date)?.events.push(lesson);
@@ -80,6 +81,7 @@ export function buildSchedule(data, first, now = new Date()) {
     const task = items.find(item => item.id === row.item_id);
     calendar.get(date)?.events.push({
       type: row.item_id ? 'study' : 'personal', date, id: row.id, saved: row, task, title: row.title,
+      late: data.misplaced?.some(event => event.id === row.id),
       start: minute(from.slice(11)), end: minute(moscow(row.end).slice(11)), subject: row.subject,
     });
   }
@@ -113,6 +115,17 @@ export function buildSchedule(data, first, now = new Date()) {
     const start = day.date === today ? Math.max(minute(prefs.start), Math.ceil(minute(local.slice(11)) / 5) * 5) :
       minute(prefs.start);
     day.slots = day.date < today ? [] : available(day.date, day.events, start, minute(prefs.end));
+    day.released = [];
+    if (day.trusted && !day.unknownExam) {
+      for (const [date, begin, end] of timetable.released || []) {
+        if (date !== day.date) continue;
+        for (const slot of day.slots) {
+          const from = Math.max(slot.start, minute(begin));
+          const to = Math.min(slot.end, minute(end));
+          if (to - from >= 15) day.released.push({ date, start: from, end: to });
+        }
+      }
+    }
     day.free = day.slots.reduce((sum, slot) => sum + slot.end - slot.start, 0);
   }
   return days;
@@ -124,7 +137,15 @@ function targetMinutes(task) {
 }
 
 function remainingMinutes(data, task) {
-  return task ? Math.max(0, targetMinutes(task) - (task.focused_minutes || 0) - (data.allocated[task.id] || 0)) : 0;
+  return task ? Math.max(0, targetMinutes(task) - (task.focused_minutes || 0) -
+    ((data.usable ?? data.allocated)?.[task.id] || 0)) : 0;
+}
+
+function needsCheck(task) {
+  if (task?.deadline_conflict) return 'Сверь дату';
+  if (task?.duplicate_conflict) return 'Проверь дубликат';
+  if (task?.missing_since) return 'Сверь задание в Smart LMS';
+  if (task?.update_failed) return 'Источник не обновился';
 }
 
 function effortLabel(data, task) {
@@ -132,53 +153,98 @@ function effortLabel(data, task) {
   const labels = [];
   if (target && !task.duration) labels.push('По истории · ' + duration(target) + ' · Похожих работ ' + task.estimate.count);
   if (task.focused_minutes) labels.push('По таймеру ' + duration(task.focused_minutes));
-  if (data.allocated[task.id]) labels.push('В плане ' + duration(data.allocated[task.id]));
+  const planned = (data.usable ?? data.allocated)?.[task.id] || 0;
+  if (planned) labels.push('В плане ' + duration(planned));
+  const late = (data.allocated?.[task.id] || 0) - planned;
+  if (late > 0) labels.push('После срока ' + duration(late));
+  if (task.missed_minutes) labels.push('Без отметки таймера ' + duration(task.missed_minutes));
+  if (task.overrun_minutes) labels.push('Сверх оценки ' + duration(task.overrun_minutes));
   return labels.join(' · ');
 }
 
 // Earliest deadlines first. Leave a short break between suggested blocks. Dates
 // without times are treated conservatively, with work ending before the date.
-export function proposeSchedule(data, days, allowUnknown = false) {
+export function proposeSchedule(data, days, allowUnknown = false, { priorityId, budgetMinutes } = {}) {
   const proposals = [];
   const skipped = [];
-  const choices = days.map(day => ({
-    ...day, slots: day.slots.map(slot => ({ ...slot })),
+  const limited = validBudget(budgetMinutes);
+  const choices = days.filter(day => !limited || day.today).map(day => ({
+    ...day, capacity: limited ? Math.min(day.capacity, budgetMinutes) : day.capacity,
+    slots: day.slots.map(slot => ({ ...slot })),
   })).filter(day => !day.unknownExam && (day.trusted || allowUnknown));
+  const moves = (data.misplaced || []).filter(row => row.minutes === row.unusable_minutes);
   const tasks = data.items.filter(item => !item.completed_at).sort((a, b) => {
+    if (a.id === priorityId || b.id === priorityId) return Number(b.id === priorityId) - Number(a.id === priorityId);
     const left = wallTime(a.deadline) || '~';
     const right = wallTime(b.deadline) || '~';
-    return left === right ? 0 : left < right ? -1 : 1;
+    return left === right ? (b.priority || 0) - (a.priority || 0) : left < right ? -1 : 1;
   });
   for (const task of tasks) {
     const due = wallTime(task.deadline);
-    if (task.focus_active || task.deadline_conflict || task.update_failed || !targetMinutes(task)) {
-      skipped.push({ task, reason: task.focus_active ? 'Открыт таймер' : task.deadline_conflict ? 'Сверь дату' : task.update_failed ?
-        'Источник не обновился' : 'Не указана длительность' });
+    if (task.focus_active || needsCheck(task) || !targetMinutes(task)) {
+      skipped.push({ task, reason: task.focus_active ? 'Открыт таймер' : needsCheck(task) || 'Не указана длительность' });
       continue;
     }
     let left = remainingMinutes(data, task);
-    for (const day of choices) {
-      if (!left || proposals.length >= 64 || (due && day.date > due.slice(0, 10))) break;
-      const deadline = due?.slice(0, 10) === day.date ? (due.length === 10 ? 0 : minute(due.slice(11))) : 1440;
-      // Avoid fragmenting a short task if an uninterrupted window exists that day.
-      const whole = Math.min(45, left, day.capacity);
-      const uninterrupted = day.slots.find(slot => Math.min(slot.end, deadline) - slot.start >= whole);
-      const slots = left <= 45 && uninterrupted ? [uninterrupted] : day.slots;
-      for (const slot of slots) {
-        while (left && proposals.length < 64) {
-          const start = slot.start;
-          const length = Math.min(45, left, day.capacity, Math.min(slot.end, deadline) - start);
-          if (length < Math.min(left, 15)) break;
-          proposals.push({ date: day.date, start, end: start + length, task });
-          slot.start += length + 5;
-          day.capacity -= length;
-          left -= length;
+    const spread = task.exam_id && left > 45;
+    for (const distribute of (spread ? [true, false] : [false])) {
+      for (const day of choices) {
+        if (!left || proposals.length >= 64 || (due && day.date > due.slice(0, 10))) break;
+        let quota = distribute ? 45 : left;
+        const deadline = due?.slice(0, 10) === day.date ? (due.length === 10 ? 0 : minute(due.slice(11))) : 1440;
+        // Avoid fragmenting a short task if an uninterrupted window exists that day.
+        const whole = Math.min(45, left, day.capacity);
+        const uninterrupted = day.slots.find(slot => Math.min(slot.end, deadline) - slot.start >= whole);
+        const slots = left <= 45 && uninterrupted ? [uninterrupted] : day.slots;
+        for (const slot of slots) {
+          while (left && quota && proposals.length < 64) {
+            const start = slot.start;
+            const length = Math.min(45, quota, left, day.capacity, Math.min(slot.end, deadline) - start);
+            if (length < Math.min(left, 15)) break;
+            const index = moves.findIndex(row => row.item_id === task.id && row.minutes === length);
+            const move = index < 0 ? null : moves.splice(index, 1)[0];
+            proposals.push({ date: day.date, start, end: start + length, task, move });
+            slot.start += length + 5;
+            day.capacity -= length;
+            quota -= length;
+            left -= length;
+          }
         }
       }
     }
     if (left) skipped.push({ task, left, reason: 'Осталось ' + duration(left) });
   }
   return { proposals, skipped };
+}
+
+// Standalone preview's manual windows reuse the calendar's remaining work,
+// unavailable intervals, daily capacity and conservative deadline policy.
+export function planWindows(data, today, windows, priorityId, now = new Date()) {
+  const days = buildSchedule(data, today, now);
+  if (!Array.isArray(windows) || !windows.length || windows.length > 21) throw Error('Укажи от 1 до 21 свободного окна');
+  const valid = value => typeof value === 'string' && validDate(value.slice(0, 10)) &&
+    /^T(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.slice(10));
+  if (windows.some(row => !valid(row?.start) || !valid(row?.end))) throw Error('Укажи дату и время каждого свободного окна');
+  const spans = [...windows].sort((a, b) => a.start.localeCompare(b.start));
+  for (const [index, { start, end }] of spans.entries()) {
+    if (!start || !end || start >= end || start.slice(0, 10) < today || end.slice(0, 10) > days.at(-1).date ||
+        spans[index - 1]?.end > start) throw Error('Проверь свободные окна на ближайшие семь дней.');
+  }
+  for (const day of days) {
+    day.slots = day.slots.flatMap(slot => spans.map(window => ({
+      start: Math.max(slot.start, window.start.slice(0, 10) < day.date ? 0 :
+        window.start.slice(0, 10) === day.date ? minute(window.start.slice(11)) : 1440),
+      end: Math.min(slot.end, window.end.slice(0, 10) > day.date ? 1440 :
+        window.end.slice(0, 10) === day.date ? minute(window.end.slice(11)) : 0),
+    })).filter(slot => slot.start < slot.end));
+  }
+  const { proposals, skipped } = proposeSchedule(data, days, true, { priorityId });
+  const blocks = proposals.map(row => ({ id: row.task.id, title: row.task.title, minutes: row.end - row.start,
+    start: stamp(row.date, row.start), end: stamp(row.date, row.end),
+    reason: row.task.id === priorityId ? 'Выбранная работа' : row.task.deadline ? 'Ближайший срок' : 'Без срока',
+  })).sort((a, b) => a.start.localeCompare(b.start));
+  return { blocks, unplanned: skipped.map(({ task, left, reason }) => ({ id: task.id, title: task.title,
+    remaining: left ?? task.remaining_minutes, reason: left ? undefined : reason })) };
 }
 
 const escapeText = text => String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
@@ -269,7 +335,7 @@ function warningsFor(day, prefs, start, end, task, row, date = day?.date) {
     if (task.deadline && date && wallTime(task.deadline) < date + 'T' + clock(end)) {
       warnings.push(task.deadline.length === 10 ? 'Сверь время сдачи.' : 'Блок закончится после срока сдачи.');
     }
-    if (task.deadline_conflict || task.update_failed) warnings.push('Сверь дату в источнике.');
+    if (needsCheck(task)) warnings.push(needsCheck(task) + '.');
   }
   return warnings;
 }
@@ -277,7 +343,7 @@ function warningsFor(day, prefs, start, end, task, row, date = day?.date) {
 export async function mountSchedule(ctx) {
   const { root, api, element, button, icon, signal, go, params = {}, notify } = ctx;
   const today = () => moscow(new Date()).slice(0, 10);
-  let selected = validDate(params.date) ? params.date : today();
+  let selected = validDate(params.date) && !(params.autoPlan && validBudget(params.budgetMinutes)) ? params.date : today();
   let mode = matchMedia('(max-width: 760px)').matches || validDate(params.date) ? 'day' : 'week';
   let first = monday(selected);
   let data, days, dialog, dragging;
@@ -497,19 +563,25 @@ export async function mountSchedule(ctx) {
     else dateInput.focus();
   }
 
-  async function suggestions() {
+  async function suggestions(priorityId) {
     // A timer can finish in another tab while this calendar is open.
     await load();
     if (!data || signal.aborted) return;
-    showSuggestions();
+    showSuggestions({ priorityId });
   }
-  function showSuggestions() {
+  function showSuggestions({ priorityId, budgetMinutes, planCourse, subject } = {}) {
     const panel = popup('Подобрать время');
     const { body } = panel;
-    const week = buildSchedule(data, first);
+    const limited = validBudget(budgetMinutes);
+    const week = buildSchedule(data, first).filter(day => !limited || day.today);
     const unknown = week.some(day => !day.trusted && day.slots.length);
-    body.append(note(dateLabel(first) + ' — ' + dateLabel(week.at(-1).date) +
-      '. Сначала ближайшие сроки. Блоки до 45 минут с перерывами по 5 минут.'));
+    const scoped = planCourse ? { ...data, items: data.items.filter(item => item.course === planCourse) } : data;
+    const priority = scoped.items.find(task => task.id === priorityId && !task.completed_at);
+    if (planCourse) body.append(element('strong', '', 'Только задания по предмету «' + (subject || planCourse) + '»'));
+    body.append(note((limited ? 'Сегодня · до ' + duration(budgetMinutes) + ' работы' :
+      dateLabel(first) + ' — ' + dateLabel(week.at(-1).date)) +
+      (priority ? '. Сначала «' + priority.title + '».' : '. Сначала ближайшие сроки.') +
+      ' Блоки до 45 минут с перерывами по 5 минут.'));
     const allow = element('input');
     allow.type = 'checkbox';
     if (unknown) {
@@ -518,24 +590,32 @@ export async function mountSchedule(ctx) {
       body.append(choice);
     }
     const list = element('div', 'sch-suggestions');
-    body.append(list);
+    const total = note('');
+    total.setAttribute('aria-live', 'polite');
+    body.append(list, total);
     let entries;
     const save = submit(panel, 'Добавить', () => {
       const picked = entries.filter(row => row.check.checked).map(row => row.saved);
       if (picked.length) commit('events', { save: picked, plan_version: data.plan_version, week_start: first },
-        'Добавлено блоков подготовки · ' + picked.length, panel);
+        'Сохранено блоков подготовки · ' + picked.length, panel);
     });
     function update() {
-      const count = entries.filter(entry => entry.check.checked).length;
-      save.textContent = count ? 'Добавить · ' + count : 'Добавить';
+      const selected = entries.filter(entry => entry.check.checked);
+      const count = selected.length;
+      const moved = selected.filter(entry => entry.saved.move).length;
+      total.textContent = 'Выбрано ' + duration(selected.reduce((n, entry) => n + entry.minutes, 0)) +
+        (moved ? ' · К переносу ' + moved : '');
+      save.textContent = count ? (moved ? 'Подтвердить · ' : 'Добавить · ') + count : 'Добавить';
       save.disabled = !count;
     }
     function render() {
-      const { proposals, skipped } = proposeSchedule(data, week, allow.checked);
+      const { proposals, skipped } = proposeSchedule(scoped, week, allow.checked, { priorityId, budgetMinutes });
       entries = [];
       list.replaceChildren();
-      if (!proposals.length) list.append(note(skipped.length ? 'Подходящих окон на этой неделе нет.' :
+      if (!proposals.length) list.append(note(skipped.length ? (limited ? 'Сегодня подходящих окон нет.' : 'Подходящих окон на этой неделе нет.') :
         'Все задания с оценкой времени уже запланированы или выполнены.'));
+      if (proposals.some(row => row.move)) list.append(note('Для переноса выбери новый интервал. До подтверждения старый блок останется на месте.', true));
+      if (proposals.some(row => row.task.exam_id)) list.append(note('Если до экзамена есть несколько дней, распределяем подготовку между ними.'));
       let previous;
       for (const slot of proposals.sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start)) {
         if (previous !== slot.date) list.append(element('strong', 'sch-subhead', dateLabel(slot.date)));
@@ -543,10 +623,13 @@ export async function mountSchedule(ctx) {
         const option = element('label', 'sch-option');
         const check = element('input');
         check.type = 'checkbox';
-        check.checked = true;
+        check.checked = !slot.move;
         check.onchange = update;
-        entries.push({ check, saved: savedEvent(slot.date, slot.start, slot.end, slot.task) });
+        const saved = savedEvent(slot.date, slot.start, slot.end, slot.task, '', slot.move);
+        if (slot.move) saved.move = true;
+        entries.push({ check, saved, minutes: slot.end - slot.start });
         const text = element('span', '', slot.task.title);
+        if (slot.move) text.append(note('Перенести с ' + dateTimeLabel(slot.move.start) + ' · старый блок после срока', true));
         text.append(note([slot.task.subject, dateTimeLabel(slot.task.deadline)].filter(Boolean).join(' · ')));
         const effort = effortLabel(data, slot.task);
         if (effort) text.append(note(effort));
@@ -562,7 +645,7 @@ export async function mountSchedule(ctx) {
         }
       }
       if (week.some(day => day.unknownExam)) list.append(note('Дни с неизвестной длительностью экзамена пропущены.'));
-      if (data.items.some(task => task.deadline?.length === 10 && !task.completed_at)) {
+      if (scoped.items.some(task => task.deadline?.length === 10 && !task.completed_at)) {
         list.append(note('Если время сдачи неизвестно, планируем закончить накануне.'));
       }
       update();
@@ -593,7 +676,7 @@ export async function mountSchedule(ctx) {
     const buttons = pack();
     if (event.examId) buttons.append(action('К экзамену', () => jump('exams', { id: event.examId }), 'cap'));
     if (event.task) {
-      if (event.task.deadline_conflict || event.task.update_failed) body.append(note('Сверь дату в источнике.', true));
+      if (needsCheck(event.task)) body.append(note(needsCheck(event.task) + '.', true));
       if (event.task.completed_at) body.append(note('Задание выполнено.'));
       else {
         const date = event.date < today() ? today() : event.date;
@@ -619,7 +702,7 @@ export async function mountSchedule(ctx) {
     const when = range(event);
     const meta = (mode === 'week' && event.rooms?.length ? event.rooms.join(' / ') : event.locations?.[0]) || event.subject || '';
     const done = !!event.task?.completed_at;
-    const warn = event.overlap || event.task?.deadline_conflict || event.task?.update_failed;
+    const warn = event.overlap || event.late || needsCheck(event.task);
     const text = [event.title, label, dateLabel(event.date), when, meta, done && 'Выполнено',
       warn && 'Требует внимания'].filter(Boolean).join(' · ');
     entry.title = text;
@@ -817,6 +900,84 @@ export async function mountSchedule(ctx) {
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
 
+  function moveBlock(task, row) {
+    const when = moscow(row.start);
+    const original = () => editor({ task, row: { ...row, title: task.title },
+      date: when.slice(0, 10), slot: { start: minute(when.slice(11)), end: minute(moscow(row.end).slice(11)) } });
+    if (task.focus_active || needsCheck(task) || Date.parse(row.start) < Date.now()) return original();
+    // A move releases its own slot and daily capacity, including for blocks
+    // longer than the 45-minute sessions used for new work.
+    const without = { ...data, events: data.events.filter(item => item.id !== row.id) };
+    const due = wallTime(task.deadline);
+    for (const day of buildSchedule(without, first)) {
+      if (!day.trusted || day.unknownExam || day.capacity < row.minutes) continue;
+      const slot = day.slots.find(({ start, end }) => end - start >= row.minutes &&
+        day.date + 'T' + clock(start + row.minutes) <= due);
+      if (!slot) continue;
+      const change = savedEvent(day.date, slot.start, slot.start + row.minutes, task, '', row);
+      change.move = true;
+      const panel = popup('Перенести блок до срока?');
+      panel.body.append(element('strong', '', task.title), note('Срок сдачи · ' + dateTimeLabel(task.deadline)),
+        note('Сейчас · ' + dateTimeLabel(row.start) + ' · ' + duration(row.minutes)),
+        note('Новое время · ' + dateTimeLabel(change.start) + '–' + clock(slot.start + row.minutes)));
+      submit(panel, 'Перенести', () => commit('events', { save: [change], plan_version: data.plan_version,
+        week_start: first }, 'Блок перенесён', panel, day.date), [button('Вручную', original)]);
+      return;
+    }
+    original();
+    dialog.querySelector('form').prepend(note('Не удалось подобрать целое окно до срока. Проверь время вручную.', true));
+  }
+
+  function adjustments(skipped) {
+    const issues = element('details', 'sch-adjust');
+    const heading = element('summary');
+    issues.append(heading);
+    const add = (task, message, label, run) => {
+      const row = pack(note(task.title + ' · ' + message), button(label, run, 'sch-more'));
+      issues.append(row);
+    };
+    const active = data.items.filter(task => !task.completed_at);
+    for (const row of data.misplaced || []) {
+      const task = active.find(task => task.id === row.item_id);
+      if (!task) continue;
+      const label = dateTimeLabel(row.start) + ' · после срока ' + duration(row.unusable_minutes) +
+        ' · срок ' + dateTimeLabel(task.deadline);
+      add(task, label, 'Подобрать перенос', () => moveBlock(task, row));
+    }
+    for (const { task, left } of skipped) {
+      const date = wallTime(task.deadline)?.slice(0, 10);
+      if (left && date >= today() && chosen(date)?.trusted) {
+        add(task, 'До срока может не хватить ' + duration(left), 'В приоритет', () => suggestions(task.id));
+      }
+    }
+    for (const task of active) {
+      if (task.focus_active || needsCheck(task)) continue;
+      if (task.missed_minutes) add(task, 'Прошло без отметки таймера ' + duration(task.missed_minutes),
+        'Перепланировать', () => suggestions(task.id));
+      if (targetMinutes(task) && task.focused_minutes >= targetMinutes(task)) {
+        add(task, task.overrun_minutes ? 'Работа заняла на ' + duration(task.overrun_minutes) + ' больше оценки' :
+          'Оценка времени исчерпана', 'Ещё один блок', () => editor({ task }));
+      }
+    }
+    for (const day of days) {
+      for (const slot of day.released) {
+        issues.append(pack(note('В расписании освободилось время · ' + dateLabel(day.date) + ', ' + range(slot)),
+          button('Занять окно', () => editor({ date: day.date, slot }), 'sch-more')));
+      }
+      for (const event of day.events) {
+        if (event.saved && event.task?.completed_at && Date.parse(event.saved.start) > Date.now()) {
+          add(event.task, 'Уже выполнено · ' + dateLabel(day.date) + ', ' + range(event),
+            'Освободить окно', () => removeEvent(event.saved));
+        }
+      }
+    }
+    if (issues.childElementCount === 1) return null;
+    heading.textContent = 'Проверь план · ' + (issues.childElementCount - 1) +
+      (data.misplaced?.length ? ' · Есть блоки после срока' : '');
+    issues.open = !!data.misplaced?.length;
+    return issues;
+  }
+
   function render() {
     days = buildSchedule(data, first);
     const visible = mode === 'day' ? [chosen(selected)] : days;
@@ -846,7 +1007,7 @@ export async function mountSchedule(ctx) {
       dateLabel(first) + ' — ' + dateLabel(days.at(-1).date, { day: 'numeric', month: 'long', year: 'numeric' });
     const span = element('h2', 'sch-period', period);
     const controls = pack(pack(prev, after, span), pack(button('Сегодня', () => change(today())), dateInput),
-      modeButtons, action('Подобрать время', suggestions, 'bolt'));
+      modeButtons, action('Подобрать время', () => suggestions(), 'bolt'));
     controls.classList.add('sch-controls');
     const info = element('div', 'sch-info');
     for (const key of ['lesson', 'study', 'exam', 'deadline', 'personal', 'travel']) {
@@ -864,6 +1025,8 @@ export async function mountSchedule(ctx) {
     const { skipped } = proposeSchedule(data, days);
     const pressure = new Set(skipped.filter(row => row.left && row.task.deadline)
       .map(row => wallTime(row.task.deadline).slice(0, 10)).filter(date => chosen(date)?.trusted && date >= today()));
+    const changes = adjustments(skipped);
+    if (changes) content.append(changes);
     const calendar = element('div', mode === 'day' ? 'sch-layout' : '');
     calendar.append(timeline(visible, pressure));
     if (mode === 'day') calendar.append(windowsPanel(visible[0]));
@@ -908,7 +1071,7 @@ export async function mountSchedule(ctx) {
 
   await load();
   if (signal.aborted) return;
-  if (params.autoPlan && data) showSuggestions();
+  if (params.autoPlan && data) showSuggestions(params);
   else if (params.itemId && data) {
     const task = data.items.find(item => item.id === params.itemId && !item.completed_at);
     if (task) editor({ task });

@@ -4,9 +4,10 @@ from datetime import date, datetime, timedelta
 
 from aiohttp import web
 
-from .academic import item_id
+from .academic import item_course, item_id
 from .focus import estimates
 from .model import MOSCOW, SourceError, now_moscow
+from .student_planning import cutoff
 from .study_data import recent
 
 
@@ -92,13 +93,16 @@ def _save_events(database, uid, body):
         db.execute('BEGIN IMMEDIATE')
         items = {item['id']: item for item in database.academic.items(uid)}
         stale = False
+        movable = {}
         if 'plan_version' in body:
             first = body.get('week_start')
             if not isinstance(first, str) or not first or removals:
                 raise SourceError('Подбор времени добавляет новые блоки на выбранную неделю.')
             # Compare the same snapshot inside the write transaction. Another tab may
             # have saved this plan, finished a timer or moved an appointment meanwhile.
-            stale = _week(database, uid, first, items=items)['plan_version'] != body['plan_version']
+            snapshot = _week(database, uid, first, items=items)
+            stale = snapshot['plan_version'] != body['plan_version']
+            movable = {row['id']: row for row in snapshot['misplaced']}
         seen = set()
         for index, change in enumerate(saves + removals):
             if not isinstance(change, dict):
@@ -124,8 +128,19 @@ def _save_events(database, uid, body):
             fields = _event_values(change, items)
             if previous and previous['version'] == version + 1 and tuple(previous[name] for name in FIELDS) == fields:
                 continue  # The same mutation may be retried after a network interruption.
-            if 'plan_version' in body and (stale or version or fields[0] is None):
-                raise web.HTTPConflict(reason='Данные изменились. Обнови расписание и подбери время заново.')
+            if 'plan_version' in body:
+                # Only an explicitly selected late block may be moved in a preview.
+                # Ordinary manual edits continue to use the event version alone.
+                old = movable.get(key)
+                due = cutoff(items[fields[0]]) if fields[0] else None
+                start = datetime.fromisoformat(fields[-2])
+                finish = datetime.fromisoformat(fields[-1])
+                allowed_move = (change.get('move') is True and old and old['item_id'] == fields[0]
+                                and min(fields[-2], old['start']) >= snapshot['as_of']
+                                and finish - start == timedelta(minutes=old['minutes']))
+                if (stale or not fields[0] or fields[-2] < snapshot['as_of'] or (due and finish > due)
+                        or not 0 <= (start.date() - date.fromisoformat(first)).days < 7 or (version and not allowed_move)):
+                    raise web.HTTPConflict(reason='Данные изменились. Обнови расписание и подбери время заново.')
             if version != (previous['version'] if previous else 0):
                 raise web.HTTPConflict(reason='Событие изменилось. Обнови расписание.')
             db.execute('INSERT OR REPLACE INTO schedule_event VALUES (?,?,?,?,?,?,?,?,?)',
@@ -168,12 +183,19 @@ def _focus_progress(db, uid, items):
     return {row['item_id']: (row['seconds'] // 60, bool(row['active'])) for row in rows if _visible(row, items)}
 
 
-def _week(database, uid, first, *, items=None):
+def planning_week(database, uid, now=None):
+    """Rolling seven-day snapshot for user-supplied windows and the assistant."""
+    now = now or now_moscow()
+    return _week(database, uid, now.date().isoformat(), now=now)
+
+
+def _week(database, uid, first, *, items=None, now=None):
     from .learning import exam_dates
 
+    now = (now or now_moscow()).replace(second=0, microsecond=0)
     try:
         if not first:
-            today = now_moscow().date()
+            today = now.date()
             first = (today - timedelta(days=today.weekday())).isoformat()
         start = date.fromisoformat(first)
         if start.isoformat() != first:
@@ -200,22 +222,36 @@ def _week(database, uid, first, *, items=None):
                 key = (row['discipline'], row['kindOfWork'], row['date'] + 'T' + row['beginLesson'])
                 lessons.append(dict(row, exam_id=scheduled.get(key)))
         timetable = dict(checked=snapshot['checked'], stale=bool(snapshot['error'] or not recent(snapshot['checked'], 24)),
-                         start=body['start'], end=body['end'], lessons=lessons)
+                         start=body['start'], end=body['end'], lessons=lessons,
+                         released=[span for span in body.get('released', []) if first <= span[0] <= last])
     events = list(_events(database, uid, first, last, items))
     # Do not plan the same work a second time when the student switches weeks.
-    allocated = {}
+    allocated, usable, past = {}, {}, {}
+    misplaced = []
     reservations = []
-    now = now_moscow().replace(second=0, microsecond=0)
     for row in database.connection.execute(
-            'SELECT * FROM schedule_event WHERE user_id=? AND item_id IS NOT NULL AND end>? ORDER BY id',
-            (uid, now.isoformat(timespec='minutes'))):
-        if _visible(row, items):
-            # Elapsed time in an ongoing block can already be in the focus total.
-            duration = datetime.fromisoformat(row['end']) - max(now, datetime.fromisoformat(row['start']))
-            key = row['item_id']
-            allocated[key] = allocated.get(key, 0) + duration // timedelta(minutes=1)
-            reservations.append((row['id'], row['version']))
-    keys = ('id', 'title', 'subject', 'deadline', 'deadline_conflict', 'completed_at', 'duration', 'update_failed')
+            'SELECT * FROM schedule_event WHERE user_id=? AND item_id IS NOT NULL ORDER BY start,id', (uid,)):
+        if not _visible(row, items):
+            continue
+        key = row['item_id']
+        begin, end = datetime.fromisoformat(row['start']), datetime.fromisoformat(row['end'])
+        minutes = (end - begin) // timedelta(minutes=1)
+        if end <= now:
+            past[key] = past.get(key, 0) + minutes
+            continue
+        # Elapsed time in an ongoing block can already be in the focus total.
+        cursor = max(now, begin)
+        future = (end - cursor) // timedelta(minutes=1)
+        deadline = cutoff(items[key])
+        credited = max(0, (min(end, deadline or end) - cursor) // timedelta(minutes=1))
+        allocated[key] = allocated.get(key, 0) + future
+        usable[key] = usable.get(key, 0) + credited
+        reservations.append((row['id'], row['version']))
+        if future > credited and not items[key]['completed_at']:
+            misplaced.append(dict(id=row['id'], item_id=key, version=row['version'], start=row['start'],
+                                  end=row['end'], minutes=minutes, unusable_minutes=future - credited))
+    keys = ('id', 'title', 'subject', 'deadline', 'deadline_conflict', 'duplicate_conflict', 'completed_at',
+            'duration', 'update_failed', 'missing_since')
     expected = estimates(database.connection, uid, items)
     progress = _focus_progress(database.connection, uid, items)
     cards = []
@@ -225,17 +261,28 @@ def _week(database, uid, first, *, items=None):
             hint = None
         focused, active = progress.get(identity, (0, False))
         cards.append({key: item.get(key) for key in keys} | dict(
-            exam_id=tasks.get(identity), estimate=hint, focused_minutes=focused, focus_active=active))
+            course=item_course(item), exam_id=tasks.get(identity), estimate=hint,
+            focused_minutes=focused, focus_active=active))
     result = dict(group=group, timetable=timetable, prefs=_preferences(database.connection, uid), events=events,
                   items=cards, exams=[exam for exam in exams if exam['origin'] == 'personal'])
     # Do not stale a preview merely because a minute of an ongoing reservation elapsed.
-    result.update(plan_version=item_id(uid, 'schedule-plan', first, result, reservations), allocated=allocated)
+    result.update(plan_version=item_id(uid, 'schedule-plan', first, result, reservations, past), allocated=allocated,
+                  usable=usable, misplaced=misplaced, as_of=now.isoformat(timespec='minutes'))
+    for card in cards:
+        key, worked = card['id'], card['focused_minutes']
+        target = card['duration'] or (card['estimate'] or {}).get('minutes')
+        left = max(0, target - worked - usable.get(key, 0)) if target else None
+        card.update(remaining_minutes=0 if card['completed_at'] else left,
+                    missed_minutes=min(left or 0, max(0, past.get(key, 0) - worked)) if not card['completed_at'] else 0,
+                    overrun_minutes=max(0, worked - target) if target else 0)
     return result
 
 
 def add_schedule_routes(app, database, sources, owner_id, personal_owner_id, json_object):
     async def week(request):
-        return web.json_response(_week(database, owner_id, request.query.get('start')))
+        from .agenda import prioritize_calendar
+        snapshot = _week(database, owner_id, request.query.get('start'))
+        return web.json_response(prioritize_calendar(snapshot, database, sources, owner_id, personal_owner_id))
 
     async def preferences(request):
         _set_preferences(database.connection, owner_id, await json_object(request))

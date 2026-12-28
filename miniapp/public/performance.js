@@ -378,7 +378,7 @@ export async function mountSimulator(ctx) {
     ui.body.replaceChildren();
     return ui.load('simulator?' + params, null, data => scenario(ui, data, reload));
   }
-  await reload(ctx.params?.course ? { course: ctx.params.course } : {});
+  await reload(ctx.params?.course ? { course: ctx.params.course, ...(ctx.params.term ? { term: ctx.params.term } : {}) } : {});
 }
 
 function trend(ui, series, title, rank = false) {

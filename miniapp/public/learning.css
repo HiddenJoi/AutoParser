@@ -229,6 +229,19 @@ main#content[data-view='graph'] + footer { display: none; }
 .learning .lr-inspector .lr-pager { justify-content: start; }
 
 /* Exams */
+.learning .lr-study-views { border-bottom: 1px solid var(--line); padding-bottom: .65rem; }
+.learning .lr-forecast { color: var(--accent); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.learning .lr-mastery-bar { display: flex; overflow: hidden; border-radius: .2rem; height: .55rem; }
+.learning .lr-mastery-bar span { background: currentColor; }
+.learning .lr-mastery-bar .lr-none { color: var(--line); }
+.learning .lr-mastery-part {
+  display: grid; align-content: start; gap: .45rem; grid-template-columns: minmax(0, 1fr);
+  border-inline-start: .2rem solid var(--line); padding-inline-start: .7rem;
+}
+.learning .lr-unknown { color: var(--muted); }
+.learning .lr-linked-cards summary { cursor: pointer; color: var(--accent); }
+.learning .lr-linked-cards[open] summary { margin-bottom: .45rem; }
+.learning .lr-study-views button, .learning .lr-deck button { white-space: normal; overflow-wrap: anywhere; }
 .learning .lr-exam-page { gap: 1.1rem; max-width: 72rem; width: 100%; justify-self: center; }
 .learning .lr-exam-layout { display: grid; grid-template-columns: minmax(14rem, 27%) minmax(0, 1fr); gap: 1rem; }
 .learning .lr-exam-picker { display: none; }

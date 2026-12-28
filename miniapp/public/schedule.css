@@ -192,6 +192,13 @@
   background: transparent; color: var(--accent); border: 0; font-size: .84rem; padding: .15rem .4rem;
 }
 .schedule-view .sch-footer { margin-top: .7rem; justify-content: space-between; }
+.schedule-view .sch-adjust {
+  margin: .55rem 0; padding: .55rem .8rem; border-inline-start: 3px solid var(--warning);
+  background: var(--surface); overflow-wrap: anywhere;
+}
+.schedule-view .sch-adjust summary { color: var(--warning); cursor: pointer; font-weight: 600; }
+.schedule-view .sch-adjust .sch-row { margin-top: .4rem; border-top: 1px solid var(--line); padding-top: .4rem; }
+.schedule-view .sch-adjust p { flex: 1 1 15rem; min-width: 0; }
 .schedule-view .sch-layout { display: grid; align-items: start; gap: 1rem; grid-template-columns: minmax(0,1fr) 20rem; }
 .schedule-view .sch-aside {
   display: grid; gap: .5rem; border: 1px solid var(--border); background: var(--surface); padding: 1rem;

@@ -27,11 +27,11 @@ class LiveQwenTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, STUDENT_AI_BACKGROUND='0'):
             app = make_miniapp(db, Sources(), TOKEN, OWNER, ORIGIN, OWNER, ai)
             async with TestClient(TestServer(app), headers=headers) as client:
-                async def ask(text, chat_id=None):
+                async def ask(text, chat_id=None, **extra):
                     request_id = str(uuid4())
                     response = await client.post('/api/assistant', json={
                         'mode': 'chat', 'question': text, 'conversation_id': chat_id,
-                        'request_id': request_id, 'poll': True})
+                        'request_id': request_id, 'poll': True, **extra})
                     while response.status == 202:
                         self.assertEqual(await response.json(), {'status': 'pending', 'request_id': request_id})
                         response = await client.get('/api/chats/requests/' + request_id)
@@ -44,13 +44,13 @@ class LiveQwenTests(unittest.IsolatedAsyncioTestCase):
 
                 first = await ask('Мой проект называется «Кедр». Запомни его название. Ответь только «Хорошо».')
                 chat_id = first['conversation_id']
-                await ask('Чему равно два плюс три? Ответь одним числом.', chat_id)
+                second = await ask('Чему равно два плюс три? Ответь одним числом.', chat_id, revision=first['revision'])
                 path = '/api/chats/' + chat_id
-                uploaded = await client.post(path + '/files?filename=plan.txt',
+                uploaded = await client.post(path + '/files?filename=plan.txt', params={'revision': second['revision']},
                                              data='Номер аудитории для защиты проекта — 538.'.encode())
                 self.assertEqual(uploaded.status, 200, await uploaded.text())
                 result = await ask('Как называется мой проект и в какой аудитории по файлу пройдёт защита? '
-                                   'Назови только название и номер.', chat_id)
+                                   'Назови только название и номер.', chat_id, revision=(await uploaded.json())['revision'])
                 self.assertIn('кедр', result['answer'].casefold())
                 self.assertIn('538', result['answer'])
                 self.assertEqual(result['sources'][0]['filename'], 'plan.txt')

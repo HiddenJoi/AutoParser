@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .academic import item_course, item_id
-from .model import SourceError, stamp
+from .model import SourceError, now_moscow, stamp, upcoming
 
 SMART = 'hse:smartlms'
 SCHEMA = '''
@@ -42,6 +42,17 @@ def recent(checked, hours):
         return False
 
 
+def released_lessons(previous, current):
+    """Keep only former intervals inside the new snapshot, without copying lesson details."""
+    def intervals(body):
+        return {(r['date'], r['beginLesson'], r['endLesson']) for r in body.get('lessons', [])
+                if all(r.get(k) for k in ('date', 'beginLesson', 'endLesson'))}
+
+    before = intervals(previous) | {tuple(span) for span in previous.get('released', [])}
+    return sorted(span for span in before - intervals(current)
+                  if current['start'] <= span[0] <= current['end'])
+
+
 class StudyData:
     def __init__(self, database):
         self.database = database
@@ -55,6 +66,12 @@ class StudyData:
 
     def save(self, key, data, owner=0, *, account=None):
         with self.db:
+            if key.startswith('schedule:') and data.get('start') and data.get('end'):
+                old = self.snapshot(key, owner)
+                if old and old['body'] and recent(old['checked'], 24):
+                    spans = released_lessons(old['body'], data)
+                    if spans:
+                        data = {**data, 'released': spans}
             self._write(key, data, owner, account)
 
     def _write(self, key, data, owner, account, checked=None):
@@ -92,11 +109,23 @@ class StudyData:
             tasks = [e for e in data['events'] if e['due']]
             previous = {r['key']: r['deadline'] for r in self.db.execute(
                 'SELECT key,deadline FROM personal_tasks WHERE user_id=? AND source=?', (owner, SMART))}
-            self.db.execute('DELETE FROM personal_tasks WHERE user_id=? AND source=?', (owner, SMART))
+            # The upstream calendar is forward-only. Absence after the deadline
+            # is not evidence that the student submitted the work.
+            current = {str(event['id']) for event in tasks}
+            if len(current) != len(tasks):
+                raise SourceError('Повторяющийся идентификатор события SmartLMS')
+            now = now_moscow()
+            for key in previous.keys() - current:
+                if upcoming(previous[key], now):
+                    self.db.execute('DELETE FROM personal_tasks WHERE user_id=? AND source=? AND key=?',
+                                    (owner, SMART, key))
+                else:
+                    self.db.execute('INSERT OR IGNORE INTO missing_lms VALUES (?,?,?)', (owner, key, stamp()))
             for e in tasks:
                 key = str(e['id'])
                 label = e['subject'] or 'SmartLMS'
-                self.db.execute('INSERT INTO personal_tasks VALUES (?,?,?,?,?,?,?)',
+                self.db.execute('DELETE FROM missing_lms WHERE user_id=? AND key=?', (owner, key))
+                self.db.execute('INSERT OR REPLACE INTO personal_tasks VALUES (?,?,?,?,?,?,?)',
                                 (owner, SMART, key, label, e['title'], e['time'], e['url']))
                 if old and old['checked']:
                     field = 'deadline' if key in previous else 'assignment'
@@ -104,17 +133,20 @@ class StudyData:
                                                   e['title'], field, previous.get(key),
                                                   e['time'] if key in previous else e['title'], e['url'],
                                                   course=item_course({'subject': label}))
-            self.db.execute('INSERT OR REPLACE INTO source_status(source,user_id,last_success,access_kind,google_identity)'
-                            " VALUES(?,?,?,'smartlms',0)", (SMART, owner, data.get('checked') or stamp()))
+            self.db.execute("INSERT INTO source_status(source,user_id,last_success,access_kind,google_identity) "
+                            "VALUES(?,?,?,'smartlms',0) ON CONFLICT(source,user_id) DO UPDATE SET "
+                            "last_success=excluded.last_success, error=NULL, access_kind='smartlms', google_identity=0",
+                            (SMART, owner, data.get('checked') or stamp()))
 
-    def status(self, owner):
+    def status(self, owner, *, group=None):
         rows = [dict(r) for r in self.db.execute('SELECT source,checked,error FROM study_snapshot '
                                                 'WHERE owner IN (0,?) ORDER BY source', (owner,))]
         wiki = [dict(r) for r in self.db.execute('SELECT course,checked,stale FROM wiki_reference ORDER BY course')]
         docs = [dict(r) for r in self.db.execute(
             'SELECT origin,COUNT(*) AS total,COUNT(checked) FILTER (WHERE error IS NULL) AS indexed,'
             'COUNT(error) AS failed,COALESCE(SUM(pages) FILTER (WHERE error IS NULL),0) AS pages '
-            'FROM study_document WHERE owner IN (0,?) GROUP BY origin', (owner,))]
+            "FROM study_document WHERE owner IN (0,?) AND (? IS NULL OR audiences='*' OR "
+            "instr(','||audiences||',', ','||?||',')>0) GROUP BY origin", (owner, group, group))]
         return dict(sources=rows, wiki=wiki, documents=docs)
 
     @staticmethod

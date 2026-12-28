@@ -651,3 +651,22 @@ main > .card + .card, main > h2 + .card { margin-top: .85rem; }
   .chart-day[aria-pressed='true'], .chart-bar-button[aria-pressed='true'],
   .navigation button[aria-pressed='true'] { border-color: Highlight; }
 }
+
+/* Saved conversations */
+.chat-browse, .chat-rating, .chat-conflict {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0;
+}
+.chat-browse { padding: .6rem; border-bottom: 1px solid var(--line); }
+.chat-browse button { flex: 1 auto; font-size: .88rem; padding: .45rem .35rem; }
+.chat-browse input {
+  flex: 1 1 100%; min-width: 0; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); font: inherit; border-radius: .35rem; padding: .5rem;
+}
+.chat-history { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.chat-metric { display: grid; gap: .22rem; padding: .7rem; border-top: 1px solid var(--line); font-size: .94rem; }
+.chat-conflict { margin: .85rem 0; }
+.chat-rating { margin-top: .5rem; }
+.chat-rating button { padding: .28rem .52rem; font-size: .85rem; background: transparent; color: var(--muted); }
+:is(.chat-rating,.chat-browse) button[aria-pressed='true'] {
+  background: var(--selected); color: var(--accent); border-color: var(--outline);
+}

@@ -10,14 +10,15 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
   const day = offset => new Date(Date.parse(today) + offset * 86400000).toISOString().slice(0, 10);
   const items = [];
+  let sequence = 0;
   const courses = {
     calculus: 'Математический анализ', cpp: 'Программирование на C++',
     linear: 'Линейная алгебра', english: 'Английский язык', discrete: 'Дискретная математика',
   };
   function save(fields) {
-    const item = items.find(row => row.id === fields.id) || { id: String(items.length + 1) };
+    const item = items.find(row => row.id === fields.id) || { id: String(++sequence) };
     if (!items.includes(item)) items.push(item);
-    Object.assign(item, fields);
+    Object.assign(item, { source: 'Пример', version: 'demo' }, fields);
     const date = item.deadline?.slice(0, 10);
     item.bucket = item.completed_at ? 'done' : !date ? 'undated' :
       date < today ? 'overdue' : date === today ? 'today' : 'upcoming';
@@ -84,7 +85,7 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
     const json = data => Response.json(data);
     if (options.signal?.aborted) throw options.signal.reason;
     if (path.startsWith('/api/chats') || (path === '/api/assistant' && body.mode === 'chat')) {
-      return json(await chats(path, body, options.method || 'GET', options.body));
+      return json(await chats(path, body, options.method || 'GET', options.body, query));
     }
     if (localE5 && path === '/api/graph-ai' && options.method === 'GET') {
       const analysis = await analyse();
@@ -96,14 +97,51 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
       path.startsWith('/api/performance') ? performance :
       (path.startsWith('/api/workspace') || path === '/api/graph-ai') ? workspace : null;
     if (module) return json(await module(path, body, query, options.method || 'GET'));
-    if (path === '/api/agenda') return json({ group, items, changes: [],
-      active: workspace('/api/workspace/focus', {}, query).active });
+    if (path === '/api/agenda') return json({ group, items: items.map(t => ({...t, course_hint: t.course})), changes: [],
+      dashboard: { pairs: [], courses, health: [{ name: 'Учебный пример', checked: new Date().toISOString(),
+        count: items.length, state: 'ok' }] }, active: workspace('/api/workspace/focus', {}, query).active });
+    if (path === '/api/agenda/links') {
+      const main = items.find(row => row.id === body.main);
+      if (body.action === 'link') {
+        const other = items.find(row => row.id === body.child);
+        if (!main || !other || main === other || other.linked) throw Error('Выбери другую работу.');
+        if (state.scheduleEvents.some(e => e.item_id === other.id && Date.parse(e.end) > Date.now()) ||
+            workspace('/api/workspace/focus', {}, query).active?.item_id === other.id) {
+          throw Error('У второй работы есть таймер или план. Выбери её основной.');
+        }
+        (main.linked ??= []).push(other);
+        items.splice(items.indexOf(other), 1);
+      } else {
+        const index = main.linked.findIndex(t => t.id === body.child);
+        if (index >= 0) items.push(...main.linked.splice(index, 1));
+        if (!main.linked.length) delete main.linked;
+      }
+      main.duplicate_conflict = main.linked?.some(t => t.deadline && t.deadline !== main.deadline);
+      return json({ok: true});
+    }
+    if (path === '/api/agenda/impact') {
+      const item = items.find(row => row.id === body.id);
+      if (body.remove) delete item.impact;
+      else {
+        const params = new URLSearchParams({ course: body.course, term: body.term });
+        const demo = performance('/api/performance/simulator', {}, params, 'GET');
+        const part = demo.components.find(p => p.id === body.component);
+        item.impact = { ...body, estimate: { ...part, scale: demo.scale, threshold: part.minimum } };
+      }
+      const estimate = item.impact?.estimate;
+      item.priority = (item.impact?.required || Number(estimate?.threshold) > 0 ? 2 : 0) +
+        (estimate ? Number(estimate.gain) / Number(estimate.scale) : 0);
+      return json({ok: true});
+    }
+    if (path.startsWith('/api/items/') && path.endsWith('/history')) {
+      return json({changes: state.events.filter(row => row.item_id === path.split('/')[3])});
+    }
     if (path === '/api/homework') return json({ group, items: open.filter(item => item.deadline) });
     if (path === '/api/proposals') return json({ items: [], ai_enabled: false, ai_model: null });
     if (path === '/api/imports') {
       if (!body.title.trim()) throw new Error('Введи название задания.');
       const item = items.find(row => row.id === body.target_id);
-      const fields = { title: body.title, subject: body.subject, deadline: body.deadline,
+      const fields = { title: body.title, subject: body.subject, deadline: body.deadline?.length === 16 ? body.deadline + '+03:00' : body.deadline,
         duration: body.duration, requirements: body.requirements };
       if (item) for (const field of ['title', 'deadline', 'requirements']) {
         if (item[field] !== fields[field]) state.events.unshift({
@@ -167,25 +205,33 @@ function demoApi(modules, graphSample, snapshotOnly = false, localE5 = false) {
       const task = items.find(row => row.id === body.item_id) || open[0];
       const hint = task ? 'Ближайшая работа — «' + task.title + '». Срок сдачи — ' + task.deadline_label.toLowerCase() + '.' :
         'Открытых заданий нет.';
-      return json({ answer: hint, sources: materials, model: null, model_calls: 0 });
+      const actions = [];
+      const q = body.question.toLowerCase();
+      if (body.item_id && task && /материал|конспект|лекци|файл|что почитать/.test(q)) {
+        const rows = workspace('/api/workspace', {}, query).resources.filter(r =>
+          ['note', 'material', 'document'].includes(r.kind) && r.course === task.course).slice(0, 5);
+        actions.push({ kind: 'materials', title: task.title, course: task.course, rows });
+      }
+      if (/повлия|влияни|приоритет/.test(q)) actions.push({ kind: 'impact',
+        rows: open.filter(i => i.impact).sort((a,b) => b.priority - a.priority)
+          .slice(0, 5).map(i => ({ title: i.title, ...i.impact })) });
+      if (/план|наверст|заняться|сделать за|пропустил/.test(q)) {
+        const time = q.match(/(\d+)\s*(мин|час)/);
+        const minutes = time ? Number(time[1]) * (time[2] === 'мин' ? 1 : 60) : /два часа/.test(q) ? 120 : undefined;
+        const course = body.course || (body.item_id && task?.course);
+        const action = { kind: 'plan', minutes, course, subject: courses[course], focus: body.item_id };
+        if (/пропустил|наверст/.test(q)) {
+          action.days = /три дня|3 дня/.test(q) ? 3 : 7;
+          action.changes = state.events.slice(0, 5);
+        }
+        actions.push(action);
+      }
+      if (/подготов|повтор|ошиб/.test(q)) actions.push({ kind: /ошиб/.test(q) ? 'errors' : /лекци/.test(q) ? 'recent' : 'mastery' });
+      return json({ answer: hint, sources: materials, model: null, model_calls: 0, actions });
     }
     if (path === '/api/plan') {
-      const blocks = [];
-      const queue = [...open];
-      for (const window of body.windows) {
-        const start = Date.parse(window.start + ':00+03:00');
-        const end = Date.parse(window.end + ':00+03:00');
-        if (end <= start) throw new Error('Конец окна должен быть позже начала.');
-        let time = start;
-        while (queue.length && time + (queue[0].duration || 40) * 60000 <= end) {
-          const { title, duration } = queue.shift();
-          const minutes = duration || 40;
-          const finish = time + minutes * 60000;
-          blocks.push({ title, start: new Date(time), end: new Date(finish), minutes, reason: 'Пример' });
-          time = finish;
-        }
-      }
-      return json({ blocks, unplanned: queue.map(item => ({ ...item, remaining: item.duration })) });
+      const current = schedule('/api/schedule', {}, new URLSearchParams({ start: today }));
+      return json(planWindows(current, today, body.windows, body.focus));
     }
     throw new Error('Эта функция доступна в Telegram.');
   };

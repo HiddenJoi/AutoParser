@@ -85,7 +85,7 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(local['provider'], 'local')
         self.assertFalse(self.sent)
         cid = local['conversation_id']
-        body = request('Как называется проект?', cid) | dict(provider='api', poll=True)
+        body = request('Как называется проект?', cid, local['revision']) | dict(provider='api', poll=True)
         api = await self.send(body)
         self.assertEqual(api['provider'], 'api')
         self.assertEqual(api['model'], 'gpt-6-luna')
@@ -110,7 +110,7 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
         await self.send(body | dict(provider='local'), 409)
         await self.send(body | dict(api_model='gpt-5.6-luna'), 409)
         self.assertEqual(len(self.sent), 1)
-        third = await self.send(request('Ещё раз', cid) | dict(provider='local'))
+        third = await self.send(request('Ещё раз', cid, api['revision']) | dict(provider='local'))
         self.assertEqual(third['provider'], 'local')
         self.assertEqual(self.runtime.complete.call_args.args[0]['messages'][-2]['content'], api['answer'])
         self.assertEqual(self.runtime.complete.await_count, 2)
@@ -125,10 +125,10 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
         await self.send(request('Без локальной модели'), 422)
         cid = (await (await self.client.post('/api/chats', json={})).json())['id']
         path = '/api/chats/' + cid + '/files'
-        file = await self.client.post(path + '?filename=plan.md', data=b'Nova-814')
+        file = await self.client.post(path + '?revision=0&filename=plan.md', data=b'Nova-814')
         self.assertEqual(file.status, 200, await file.text())
         self.assertFalse(self.sent)
-        body = request('Перескажи plan.md', cid) | dict(provider='api', api_model='gpt-5.6-luna', reasoning=True)
+        body = request('Перескажи plan.md', cid, 1) | dict(provider='api', api_model='gpt-5.6-luna', reasoning=True)
         self.reply = httpx.Response(200, json=response('Nova-814'))
         result = await self.send(body)
         self.assertEqual(result['model'], 'gpt-5.6-luna')
@@ -141,12 +141,92 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
         self.reply = httpx.Response(200, json=response('Нет данных'))
         await self.send(request('Отдельный чат') | dict(provider='api'))
         self.assertNotIn('Nova-814', json.dumps(self.sent[-1]))
-        deleted = await self.client.post(path + '/' + (await file.json())['id'] + '/delete', json={})
+        deleted = await self.client.post(path + '/' + (await file.json())['id'] + '/delete', json=dict(revision=2))
         self.assertEqual(deleted.status, 200)
-        await self.send(request('Что осталось?', cid) | dict(provider='api'))
+        await self.send(request('Что осталось?', cid, 3) | dict(provider='api'))
         self.assertNotIn('Nova-814', json.dumps(self.sent[-1]))
         self.assertNotIn('plan.md', json.dumps(self.sent[-1]))
         self.runtime.complete.assert_not_awaited()
+
+    async def test_stale_tab_never_sends_unseen_file_or_replays_with_changed_revision(self):
+        first = await self.send(request('Первый вопрос'))
+        cid = first['conversation_id']
+        path = '/api/chats/' + cid
+        other = await self.start()
+        upload = await other.post(path + '/files?filename=private.txt&revision=1', data=b'Hidden content')
+        self.assertEqual(upload.status, 200, await upload.text())
+        file = await upload.json()
+        self.assertEqual(file['revision'], 2)
+        question = request('Что написано в файле?', cid)
+        for variant in (question, question | dict(revision=first['revision'])):
+            await self.send(variant | dict(provider='api'), 409)
+            await self.send(variant, 409)
+        for invalid in [True, -1, 2.0, '2', None]:
+            await self.send(question | dict(provider='api', revision=invalid), 400)
+        for params in [{}, dict(revision=1)]:
+            detached = await self.client.post(path + '/files/' + file['id'] + '/delete', json=params)
+            self.assertEqual(detached.status, 409)
+            attached = await self.client.post(path + '/files?filename=x.txt', params=params, data=b'Unexpected')
+            self.assertEqual(attached.status, 409)
+        self.assertEqual(self.runtime.complete.await_count, 1)
+        self.assertFalse(self.sent)
+        detail = await (await self.client.get(path)).json()
+        self.assertEqual(detail['file_count'], 1)
+        current = question | dict(provider='api', revision=detail['revision'])
+        result = await self.send(current)
+        self.assertIn('Hidden content', str(self.sent))
+        removed = await other.post(path + '/files/' + file['id'] + '/delete', json=dict(revision=result['revision']))
+        self.assertEqual(removed.status, 200)
+        self.assertEqual(await self.send(current), result)
+        await self.send(current | dict(revision=4), 409)
+        self.assertEqual(len(self.sent), 1)
+        rows = (await (await self.client.get('/api/chats/metrics')).json())['models']
+        self.assertEqual(len(rows), 2)
+        api = next(row for row in rows if row['model'] == result['model'])
+        self.assertEqual(api['replies'], 1)
+        self.assertEqual(api['estimated_usd'], result['estimated_cost_usd'])
+
+    async def test_queued_api_rechecks_after_provider_lock_is_released(self):
+        created = await (await self.client.post('/api/chats', json={})).json()
+        cid = created['id']
+        gate = asyncio.Event()
+
+        async def hold():
+            await gate.wait()
+            return httpx.Response(200, json=response())
+
+        self.reply = hold
+        blocker = request('Первый') | dict(provider='api', poll=True)
+        queued = request('Что в файле?', cid, 0) | dict(provider='api', poll=True)
+        with patch('autoparser.chat_routes.POLL_SECONDS', .01):
+            await self.send(blocker, 202)
+            await self.send(queued, 202)
+            with patch('autoparser.file_upload.extract_isolated', return_value=[['x.txt', 1, 'Secret']]):
+                upload = await self.client.post(f'/api/chats/{cid}/files?filename=x.txt&revision=0', data=b'Secret')
+                self.assertEqual(upload.status, 200)
+        gate.set()
+        self.assertEqual((await self.client.get('/api/chats/requests/' + blocker['request_id'])).status, 200)
+        self.assertEqual((await self.client.get('/api/chats/requests/' + queued['request_id'])).status, 409)
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn('Secret', str(self.sent))
+
+    async def test_detach_during_file_ranking_prevents_paid_call(self):
+        created = await (await self.client.post('/api/chats', json={})).json()
+        cid = created['id']
+        path = f'/api/chats/{cid}/files'
+        with patch('autoparser.file_upload.extract_isolated', return_value=[['x.txt', 1, 'Secret']]):
+            file = await (await self.client.post(path + '?filename=x.txt&revision=0', data=b'Secret')).json()
+
+        async def rank_and_detach(rank, *args, **kwargs):
+            ranked = rank(*args, **kwargs)
+            removed = await self.client.post(path + '/' + file['id'] + '/delete', json=dict(revision=1))
+            self.assertEqual(removed.status, 200)
+            return ranked
+
+        with patch('autoparser.chat_context.asyncio') as runtime:
+            runtime.to_thread = rank_and_detach
+            await self.send(request('Перескажи x.txt', cid, 1) | dict(provider='api'), 409)
+        self.assertFalse(self.sent)
 
     async def test_disabled_invalid_study_and_failed_local_never_send(self):
         self.runtime.complete.side_effect = SourceError('Локальная ошибка')
@@ -180,6 +260,9 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.send(request('Без учёта токенов') | dict(provider='api'))
         self.assertNotIn('estimated_cost_usd', answer)
         self.assertIsNone(answer['cost_usd'])
+        row, = (await (await self.client.get('/api/chats/metrics')).json())['models']
+        self.assertEqual(row['unpriced'], 1)
+        self.assertAlmostEqual(row['estimated_usd'], .000156)
 
     def test_explicit_caching_only_marks_reusable_prefix_of_file_turn(self):
         from autoparser.chat_context import FILE_PREFIX
@@ -217,12 +300,12 @@ class OpenAIChatTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=response())
 
         self.reply = hold
-        body = request('Кто там?', cid) | dict(provider='api', poll=True)
+        body = request('Кто там?', cid, 0) | dict(provider='api', poll=True)
         with patch('autoparser.chat_routes.POLL_SECONDS', .01):
             pending = await self.send(body, 202)
             self.assertEqual(await self.send(body, 202), pending)
             await self.send(body | dict(provider='local'), 409)
-            await self.send(request('В тот же чат', cid), 409)
+            await self.send(request('В тот же чат', cid, 0), 409)
             await asyncio.wait_for(self.send(request('Отдельно локально')), 5)
         gate.set()
         result = await (await self.client.get('/api/chats/requests/' + body['request_id'])).json()

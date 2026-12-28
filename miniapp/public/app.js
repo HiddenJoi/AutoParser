@@ -1,6 +1,10 @@
+import { chatHistoryUI } from './chat-history.js';
 import { apiBaseUrl } from './config.js';
 import { createStudio } from './studio.js';
-import { mountSchedule } from './schedule.js';
+import { mountSchedule, buildSchedule, proposeSchedule, planWindows } from './schedule.js';
+import { appendStudyActions, showBrief, taskDetails } from './agenda.js';
+import { renderGrades } from './grades.js';
+import { openWeekPlan } from './week-plan.js';
 import { mountSimulator, mountAnalytics } from './performance.js';
 import { mountGraph, mountExams } from './learning.js';
 import { mountChanges } from './changes.js';
@@ -222,212 +226,12 @@ function showHomework({ group, items }) {
   select.addEventListener('change', drawTasks);
 }
 
-function pickList(items, choose) {
-  const list = element('ul', 'list');
-  for (const item of items) {
-    const row = element('li');
-    const choice = button(item.title, () => choose(item), 'pick');
-    const arrow = element('span', '', '›');
-    arrow.setAttribute('aria-hidden', 'true');
-    choice.append(arrow);
-    row.append(choice);
-    list.append(row);
-  }
-  content.append(list);
-}
-
 function back() {
   if (screens[tab]) return studio.go('today');
   if (tab !== 'grades' || !subject) return;
   if (section && subject.sections.length > 1) section = null;
   else subject = section = null;
   render(true);
-}
-
-function showOverallRanking(ranking) {
-  const card = element('section', 'card overall-ranking');
-  card.append(element('h2', '', 'Общий рейтинг'));
-  const ranks = element('dl', 'rankings');
-  for (const scope of ['group', 'cohort']) {
-    const rank = ranking[scope];
-    const entry = element('div');
-    const title = scope === 'group' ? (rank ? `Группа ${rank.audience}` : 'Группа') : 'Поток';
-    entry.append(element('dt', '', title));
-    if (!rank) {
-      entry.append(element('dd', '', 'Мало данных для сравнения'));
-    } else {
-      entry.append(element('dd', 'overall-place', `${rank.place} из ${rank.count}`));
-      const average = Number(rank.average).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
-      entry.append(element('p', 'rank-coverage', `Средний балл ${average} из 10`),
-        element('p', 'rank-coverage', rank.subjects.join(' · ')));
-      if (scope === 'cohort') entry.append(element('p', 'rank-coverage', `Групп в выборке: ${rank.groups}`));
-    }
-    ranks.append(entry);
-  }
-  card.append(ranks, element('p', 'ranking-note', 'Для сравнения нужны итоговые оценки по одним и тем же предметам.'));
-  content.append(card);
-}
-
-function showGrades(data) {
-  if (!subject) {
-    heading('Мои оценки');
-    if (!data.hint && data.overall_ranking) showOverallRanking(data.overall_ranking);
-    const tools = element('div', 'studio-grade-tools');
-    tools.append(button('Симулятор оценок', () => studio.go('simulator'), 'primary'),
-      button('Аналитика', () => studio.go('analytics')),
-      button('Рассчитать итоговую', showGrading, 'grade-calculator'));
-    content.append(tools);
-    if (data.hint || !data.subjects.length) {
-      notice(data.hint || 'Для выбранной группы пока нет ведомостей. Источники доступны через /status.');
-    } else {
-      pickList(data.subjects, (chosen) => {
-        subject = chosen;
-        section = chosen.sections.length === 1 ? chosen.sections[0] : null;
-        render(true);
-      });
-    }
-    return;
-  }
-
-  studio.remember('grades', { gradeSubject: subject }, subject.title, 'grades');
-  content.append(button(section && subject.sections.length > 1 ? '← К разделам' : '← К предметам', back, 'back'));
-  const askCourse = button('Спросить о предмете', () => openTab('assistant', null, `Мои оценки по ${subject.title}?`, subject));
-  if (!section) {
-    heading(subject.title);
-    content.append(askCourse);
-    pickList(subject.sections, (chosen) => {
-      section = chosen;
-      render(true);
-    });
-    return;
-  }
-
-  heading(section.title);
-  const gradeTools = element('div', 'studio-grade-tools');
-  gradeTools.append(askCourse, button('Симулятор оценок', () => studio.go('simulator', { course: subject.course })));
-  content.append(element('p', 'context', subject.title), gradeTools);
-  if (data.hint) {
-    notice(data.hint);
-    return;
-  }
-  if (data.last_success) {
-    const updated = moscowTime.format(new Date(data.last_success));
-    const message = data.update_failed ? ' · обновление не удалось' : '';
-    content.append(element('p', 'updated', `Обновлено ${updated} МСК${message}`));
-  }
-  if (!data.grades.length) {
-    const empty = data.last_success ? 'В разделе пока нет оценок.' : 'Ожидается первое обновление.';
-    notice(data.update_failed && !data.last_success ? 'Первое обновление не удалось. Проверь /status в чате.' : empty);
-    return;
-  }
-  const scores = data.grades.flatMap(grade => {
-    const value = gradeNumber(grade.value);
-    const maximum = gradeNumber(grade.maximum);
-    if (value === null || value < 0 || maximum === null || maximum <= 0 || value > maximum) return [];
-    const percent = Math.round(100 * (value / maximum));
-    return [{ label: grade.title, value: 100 * (value / maximum), display: `${percent}%` }];
-  });
-  if (scores.length > 1) {
-    const chart = chartCard('Баллы в разделе', 'Доля от максимума');
-    chart.append(chartBars(scores.slice(0, 6), 100));
-    if (scores.length > 6) {
-      const more = element('details', 'chart-more');
-      more.append(element('summary', '', `Остальные работы · ${scores.length - 6}`), chartBars(scores.slice(6), 100));
-      chart.append(more);
-    }
-    content.append(chart);
-  }
-  const list = element('ul', 'list');
-  for (const grade of data.grades) {
-    const row = element('li', 'card grade-row');
-    const result = element('div', 'grade-value');
-    if (grade.value !== null || grade.maximum !== null) {
-      const points = grade.maximum === null ? grade.value : `${grade.value ?? '—'} / ${grade.maximum}`;
-      result.append(element('p', '', points));
-    }
-    if (grade.status !== null) result.append(element('p', 'grade-status', grade.status));
-    row.append(element('p', 'grade-title', grade.title), result);
-    const value = gradeNumber(grade.value);
-    const maximum = gradeNumber(grade.maximum);
-    if (value !== null && value >= 0 && maximum > 0 && value <= maximum) {
-      const bar = element('progress', 'score-bar');
-      bar.max = maximum;
-      bar.value = value;
-      bar.setAttribute('aria-hidden', 'true');
-      row.append(bar);
-    }
-    if (grade.course_final) row.prepend(element('strong', 'course-final', 'Итог за предмет'));
-    if (grade.ranking || (grade.course_final && value !== null)) {
-      const ranks = element('dl', 'rankings');
-      const groupRank = grade.ranking?.group;
-      const cohortRank = grade.ranking?.cohort;
-      const groupLabel = groupRank?.audience?.includes('-') ? 'Подгруппа' : 'Группа';
-      for (const [label, rank] of [[groupRank ? `${groupLabel} ${groupRank.audience}` : groupLabel, groupRank],
-        ['Поток', cohortRank]]) {
-        const cell = element('div');
-        cell.append(element('dt', '', label), element('dd', '', rank ? `${rank.place} из ${rank.count}` : 'Недостаточно данных'));
-        if (rank && rank === cohortRank) cell.append(element('span', 'rank-coverage', `Групп в выборке: ${rank.groups}`));
-        ranks.append(cell);
-      }
-      row.append(ranks);
-    }
-    list.append(row);
-  }
-  content.append(list);
-  if (data.grades.some(grade => grade.ranking?.group || grade.ranking?.cohort)) {
-    content.append(element('p', 'ranking-note', 'Одинаковые баллы делят одно место.'));
-  }
-}
-
-function gradeNumber(raw) {
-  const text = String(raw ?? '').trim().replace(',', '.');
-  if (!/^[+-]?\d+(?:\.\d+)?$/.test(text)) return null;
-  const parsed = Number(text);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-async function showGrading() {
-  if (content.querySelector('#grade-calculation')) return;
-  const block = element('div', 'card student-form');
-  block.id = 'grade-calculation';
-  content.append(block);
-  try {
-    const data = await api('/api/grading');
-    if (!data.available) {
-      block.append(element('p', 'student-message', 'Калькулятор появится после подключения подтверждённой формулы предмета.'));
-      return;
-    }
-    block.append(element('h2', '', `${data.course} · ${data.term}`));
-    const source = sourceLink(data.source, 'Правила оценивания');
-    if (source) block.append(source);
-    const form = element('form', 'student-form');
-    const scores = {};
-    for (const part of data.components) {
-      const field = input(form, `${part.name} · до ${part.maximum}, вес ${part.weight}`, part.id, 'number', part.observed);
-      field.min = '0'; field.max = part.maximum; field.step = 'any';
-      scores[part.id] = field;
-    }
-    const target = input(form, 'Целевой балл', 'target', 'number');
-    target.min = '0'; target.max = data.scale; target.step = 'any';
-    const variableLabel = element('label', 'student-field', 'Компонент для расчёта цели');
-    const variable = element('select');
-    for (const part of data.components) variable.append(new Option(part.name, part.id));
-    variableLabel.append(variable);
-    form.append(variableLabel);
-    submit(form, 'Рассчитать', async () => {
-      const result = await api('/api/grading', { body: {
-        scores: Object.fromEntries(Object.entries(scores).map(([key, field]) => [key, field.value || null])),
-        target: target.value || null, variable: variable.value,
-      } });
-      const lines = [result.result == null ? `Не хватает баллов · ${result.missing.join(', ')}` : `Итог · ${result.result}`];
-      if (result.blocked_by.length) lines.push(`Не пройден порог · ${result.blocked_by.join(', ')}`);
-      if (result.target_status === 'possible') lines.push(`Требуется · ${result.required}`);
-      if (result.target_status === 'unreachable') lines.push('Цель недостижима при этих баллах.');
-      if (result.target_status === 'missing') lines.push('Для цели укажи остальные баллы.');
-      return lines.join('\n');
-    });
-    block.append(form);
-  } catch (error) { block.append(element('p', 'student-message', error.message)); }
 }
 
 async function api(path, options = {}) {
@@ -774,7 +578,9 @@ function subjectChoices(items, onSelect) {
   return panel;
 }
 
-function showToday({ group, items, changes, active }) {
+function showToday({ group, items, changes, active, dashboard }) {
+  const ui = { ...studio, element, content, button, api, sourceLink, changeList, moscowDate, moscowTime, icon,
+    signal: request.signal, refresh: () => render(true), buildSchedule, proposeSchedule };
   studio.setTimer(active);
   const sessionItem = items.find(item => item.id === active?.item_id);
   const openTimer = () => studio.go('focus', { itemId: active.item_id });
@@ -787,7 +593,7 @@ function showToday({ group, items, changes, active }) {
   add.prepend(icon('plus'));
   row.querySelector('h1').after(element('p', 'today-date', date.format(new Date())));
   row.append(add);
-  const dashboard = element('div', 'dashboard');
+  const layout = element('div', 'dashboard');
   const sidebar = element('aside', 'sidebar');
   const tools = element('aside', 'tools');
   const overview = element('section', 'overview');
@@ -807,7 +613,7 @@ function showToday({ group, items, changes, active }) {
       element('span', '', (active.running ? 'В работе' : 'На паузе') + ' · ' + sessionItem.title), icon('arrow'));
     overview.append(timer);
   }
-  overview.append(figure);
+
   if (items.length) sidebar.append(subjectChoices(items, selected => {
     selectedSubject = selected;
     routeParams = { subjectName: selected };
@@ -816,8 +622,10 @@ function showToday({ group, items, changes, active }) {
     filterTasks();
   }));
   tools.append(calendar, todayActions());
-  dashboard.append(overview, sidebar, tools, agenda);
-  content.append(dashboard);
+  showBrief(ui, overview, tools, items, dashboard, active);
+  overview.append(figure);
+  layout.append(overview, sidebar, tools, agenda);
+  content.append(layout);
   const counts = new Map(Object.keys(agendaBuckets).map(key => [key, 0]));
   for (const item of items) counts.set(item.bucket, (counts.get(item.bucket) ?? 0) + 1);
   const rows = Object.entries(agendaBuckets).flatMap(([key, label]) => {
@@ -892,7 +700,9 @@ function showToday({ group, items, changes, active }) {
     }
   });
   if (!items.length) agenda.append(element('p', 'notice',
-    'Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.'));
+    dashboard?.health.some(row => ['error', 'stale'].includes(row.state)) ?
+      'В сохранённых данных заданий нет. Проверь «Состояние источников», часть данных могла устареть.' :
+      'Активных заданий пока нет. Добавь своё или подключи учебный источник в чате.'));
   for (const [key, label] of Object.entries(agendaBuckets)) {
     const tasks = items.filter((item) => item.bucket === key);
     if (!tasks.length) continue;
@@ -961,6 +771,7 @@ function showToday({ group, items, changes, active }) {
       }
       if (link) controls.append(link);
       card.append(controls, status);
+      taskDetails(ui, card, item, items, dashboard);
       list.append(card);
     }
     block.append(list);
@@ -979,67 +790,8 @@ function showToday({ group, items, changes, active }) {
 }
 
 function showPlan() {
-  let dialog = content.querySelector('dialog');
-  if (dialog) { dialog.showModal(); return; }
-  dialog = element('dialog', 'card student-plan');
-  dialog.setAttribute('aria-label', 'План на неделю');
-  const form = element('form', 'student-form');
-  const schedule = button('Подобрать окна в расписании', () => {
-    dialog.close();
-    studio.go('schedule', { autoPlan: true });
-  }, 'primary jelly');
-  schedule.prepend(icon('calendar'));
-  form.append(element('h2', '', 'План на неделю'), schedule, element('p', 'subject',
-    'Автоподбор учитывает пары, дорогу и личные планы. Или укажи свободные окна вручную на ближайшие семь дней. Время московское.'));
-  const fields = element('div', 'student-form');
-  const windows = [];
-  const addWindow = () => {
-    const span = element('fieldset');
-    span.append(element('legend', '', 'Свободное окно'));
-    const start = input(span, 'Начало', 'start', 'datetime-local');
-    const end = input(span, 'Конец', 'end', 'datetime-local');
-    start.required = end.required = true;
-    windows.push({ span, start, end });
-    span.append(button('Убрать окно', () => span.remove()));
-    fields.append(span);
-  };
-  form.append(fields, button('Добавить окно', addWindow));
-  addWindow();
-  const output = element('div', 'student-text');
-  output.setAttribute('aria-live', 'polite');
-  submit(form, 'Составить план', async () => {
-    const result = await api('/api/plan', { body: { windows: windows.filter((row) => row.span.isConnected)
-      .map(({ start, end }) => ({ start: start.value, end: end.value })) } });
-    output.replaceChildren();
-    if (result.blocks.length) {
-      const minutesByDay = new Map();
-      for (const block of result.blocks) {
-        const start = new Date(block.start);
-        const day = moscowDate.format(start);
-        const endDay = moscowDate.format(new Date(block.end));
-        const minutes = day === endDay ? block.minutes : Math.round((Date.parse(endDay + 'T00:00:00+03:00') - start) / 60000);
-        minutesByDay.set(day, (minutesByDay.get(day) ?? 0) + minutes);
-        if (minutes < block.minutes) {
-          minutesByDay.set(endDay, (minutesByDay.get(endDay) ?? 0) + block.minutes - minutes);
-        }
-      }
-      const rows = [...minutesByDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, minutes]) => ({
-        label: calendarDay.format(new Date(day + 'T00:00:00Z')), value: minutes, display: `${minutes} мин`,
-      }));
-      const total = rows.reduce((sum, row) => sum + row.value, 0);
-      const chart = chartCard('Запланировано по дням', `Всего ${total} мин · МСК`);
-      chart.append(chartBars(rows, Math.max(...minutesByDay.values())));
-      output.append(chart);
-    }
-    for (const block of result.blocks) output.append(element('p', '',
-      `${moscowTime.format(new Date(block.start))} · ${block.minutes} мин · ${block.title} · ${block.reason}`));
-    for (const item of result.unplanned) output.append(element('p', 'subject',
-      `${item.title} · ${item.remaining == null ? 'укажи длительность' : `не помещается ${item.remaining} мин`}`));
-    if (!result.blocks.length && !result.unplanned.length) output.append(element('p', '', 'Открытых заданий нет.'));
-  });
-  dialog.append(form, output, button('Закрыть', () => dialog.close()));
-  content.append(dialog);
-  dialog.showModal();
+  openWeekPlan({ element, content, button, input, submit, api, studio, moscowDate, calendarDay, moscowTime,
+    chartCard, chartBars, icon });
 }
 
 function showInbox({ items, ai_enabled }) {
@@ -1051,11 +803,17 @@ function showInbox({ items, ai_enabled }) {
   const title = input(form, 'Название', 'title', 'text', target?.title);
   const course = input(form, 'Предмет', 'subject', 'text', target?.subject);
   const due = input(form, 'Срок', 'deadline', 'date', target?.deadline?.slice(0, 10));
+  const dueTime = input(form, 'Время сдачи по Москве (если известно)', 'due_time', 'time',
+    target?.deadline?.slice(11, 16));
+  due.onchange = () => { if (!due.value) dueTime.value = ''; };
   const duration = input(form, 'Длительность в минутах', 'duration', 'number', target?.duration);
   duration.min = '1';
   duration.max = '600';
   const requirements = input(form, 'Условие', 'requirements', 'textarea', target?.requirements);
-  const dateValue = () => target?.deadline?.slice(0, 10) === due.value ? target.deadline.slice(0, 16) : due.value;
+  const dateValue = () => {
+    if (dueTime.value && !due.value) throw Error('Выбери дату для указанного времени сдачи.');
+    return dueTime.value ? due.value + 'T' + dueTime.value : due.value;
+  };
   const requestId = crypto.randomUUID();
   submit(form, 'Сохранить вручную', async () => {
     await api('/api/imports', { body: { mode: 'manual', request_id: requestId, target_id: target?.id,
@@ -1406,6 +1164,7 @@ function assistantAnswer(result) {
       }
     }
   }
+  appendStudyActions({ element, button, go: studio.go }, response, result.actions);
   return response;
 }
 
@@ -1435,47 +1194,93 @@ function chatDialog(label) {
   return dialog;
 }
 
-async function openChatHistory() {
+const chatHistory = chatHistoryUI({ element, button, api, displayDate, apiModelName, localFailure });
+
+function openChatHistory() {
   const dialog = chatDialog('Мои чаты');
-  const list = element('div', 'chat-history');
-  const status = element('p', 'student-message', 'Загружаю чаты…');
-  status.setAttribute('role', 'status');
-  dialog.append(status, list);
   const signal = request.signal;
-  async function open(id) {
-    if (list.getAttribute('aria-busy') === 'true') return;
-    list.setAttribute('aria-busy', 'true');
-    status.textContent = 'Открываю переписку…';
+  chatHistory.browse(dialog, signal, conversations.chat.id, async id => {
+    const active = conversations.chat;
+    const pending = pendingChats.get(id) || (active.id === id && active.uploading && active);
+    const saved = pending || await api(chatPath(id), { signal });
+    if (!dialog.open || signal.aborted) return;
+    rememberChatDraft();
+    conversations.chat = pending || { ...newChat(), ...saved, ...chatDrafts.get(id) };
+    chatDrafts.delete(id);
+    chatMode = 'chat';
+    dialog.close();
+    render(true);
+  });
+}
+
+function chatConflict(chat, error) {
+  if (error.status !== 409 || !chat.id) return false;
+  chat.conflict = error.message;
+  chat.provider = 'local';
+  return true;
+}
+
+function refreshConflict(chat) {
+  const row = element('div', 'chat-conflict');
+  const status = element('p', 'student-message', chat.conflict);
+  status.setAttribute('role', 'alert');
+  const refresh = button('Обновить чат', async () => {
+    refresh.disabled = true;
     try {
-      const active = conversations.chat;
-      const pending = pendingChats.get(id) || (active.id === id && active.uploading && active);
-      const saved = pending || await api(chatPath(id), { signal });
-      if (!dialog.open || signal.aborted) return;
-      rememberChatDraft();
-      conversations.chat = pending || { ...newChat(), ...saved, ...chatDrafts.get(id), provider: 'local' };
-      chatDrafts.delete(id);
-      chatMode = 'chat';
-      dialog.close();
-      render(true);
+      const saved = await api(chatPath(chat.id), { signal: request.signal });
+      if (!row.isConnected) return;
+      conversations.chat = { ...newChat(chat.draft), detailed: chat.detailed, ...saved,
+        fileError: 'Переписка обновлена. Проверь файлы и выбери модель перед отправкой.' };
+      render();
     } catch (error) {
       status.textContent = localFailure(error);
-      list.removeAttribute('aria-busy');
+      refresh.disabled = false;
     }
-  }
+  });
+  row.append(status, refresh);
+  content.append(row);
+}
+
+function olderTurns(chat, log, busy) {
+  const more = button('Предыдущие сообщения', async () => {
+    more.disabled = true;
+    try {
+      const page = await api(chatPath(chat.id) + '?before=' + chat.before, { signal: request.signal });
+      if (!more.isConnected) return;
+      if (page.revision !== chat.revision) {
+        chatConflict(chat, { status: 409, message: 'Чат изменился в другом окне.' });
+        redrawChat(chat);
+        return;
+      }
+      chat.before = page.before;
+      chat.turns.unshift(...page.turns);
+      const height = log.scrollHeight - log.scrollTop;
+      render();
+      const next = content.querySelector('.chat-log');
+      next.scrollTop = next.scrollHeight - height;
+    } catch (error) {
+      more.disabled = false;
+      more.textContent = localFailure(error) + ' Повторить';
+    }
+  });
+  more.disabled = busy;
+  log.append(more);
+}
+
+async function archiveChat(chat) {
+  chat.archiving = true;
+  redrawChat(chat);
   try {
-    const { chats } = await api('/api/chats', { signal });
-    if (!dialog.open || signal.aborted) return;
-    status.textContent = chats.length ? '' : 'Пока нет чатов. Отправь сообщение или прикрепи файл.';
-    for (const entry of chats) {
-      const control = button('', () => open(entry.id));
-      control.setAttribute('aria-label', entry.title);
-      if (entry.id === conversations.chat.id) control.setAttribute('aria-current', 'true');
-      const info = displayDate(entry.updated_at) + ' · Вопросов ' + entry.turn_count +
-        (entry.file_count ? ' · Файлов ' + entry.file_count : '');
-      control.append(element('strong', '', entry.title), element('span', 'subject', info));
-      list.append(control);
-    }
-  } catch (error) { status.textContent = localFailure(error); }
+    const body = { archived: !chat.archived, revision: chat.revision };
+    Object.assign(chat, await api(chatPath(chat.id) + '/archive', { body }));
+    chat.provider = 'local';
+    chat.archiveError = '';
+  } catch (error) {
+    if (!chatConflict(chat, error)) chat.archiveError = localFailure(error);
+  } finally {
+    chat.archiving = false;
+    redrawChat(chat);
+  }
 }
 
 function manageChat(chat, action, file) {
@@ -1503,14 +1308,19 @@ function manageChat(chat, action, file) {
     const dismiss = dialog.querySelectorAll('button[type="button"]');
     for (const button of dismiss) button.disabled = true;
     try {
-      const result = await api(path, { body: rename ? { title: title.value.trim() } : {} });
+      const result = await api(path, { body: rename ? { title: title.value.trim() } : { revision: chat.revision } });
       if (rename) chat.title = result.title;
       else if (file) {
+        chat.revision = result.revision;
         chat.files = chat.files.filter(item => item.id !== file.id);
         chat.fileError = '';
       } else if (conversations.chat === chat) conversations.chat = newChat();
       dialog.close();
       if (dialog.isConnected) render(!file);
+    } catch (error) {
+      if (!chatConflict(chat, error)) throw error;
+      dialog.close();
+      redrawChat(chat);
     } finally {
       dialog.oncancel = null;
       for (const button of dismiss) button.disabled = false;
@@ -1541,14 +1351,16 @@ async function uploadChatFiles(chat, files) {
       if (!chat.id) {
         const saved = await api('/api/chats', { body: {} });
         chat.id = saved.id;
+        chat.revision = saved.revision;
         chat.title = saved.title;
       }
-      const path = chatPath(chat.id) + '/files?' + new URLSearchParams({ filename: file.name });
-      const record = await api(path, { body: file, binary: true });
+      const path = chatPath(chat.id) + '/files?' + new URLSearchParams({ filename: file.name, revision: chat.revision });
+      const { revision, ...record } = await api(path, { body: file, binary: true });
+      chat.revision = revision;
       if (!chat.files.some(item => item.id === record.id)) chat.files.push(record);
     } catch (error) {
       errors.push(file.name + ' · ' + localFailure(error));
-      if (!chat.id) break;
+      if (!chat.id || chatConflict(chat, error)) break;
     }
   }
   chat.uploading = null;
@@ -1696,9 +1508,13 @@ async function sendChatTurn(turn) {
     if (!result.answer && !result.answer_html) throw new Error('Ответ не получен.');
     turn.result = result;
     conversation.id = result.conversation_id || null;
+    if (turn.body.mode === 'chat') conversation.revision = result.revision;
     if (result.title) conversation.title = result.title;
   } catch (error) {
     turn.error = error;
+    if (turn.body.mode === 'chat' && chatConflict(conversation, error)) {
+      conversation.draft = [turn.body.question, conversation.draft].filter(Boolean).join('\n');
+    }
   } finally {
     turn.pending = false;
     if (savedId) pendingChats.delete(savedId);
@@ -1742,14 +1558,17 @@ function chatHeader(chat, busy, expired) {
     const row = element('div', 'chat-title');
     const rename = button('Переименовать', () => manageChat(chat, 'rename'));
     const remove = button('Удалить чат', () => manageChat(chat, 'delete'));
-    rename.disabled = remove.disabled = busy;
-    row.append(element('h2', '', chat.title || 'Новый чат'), rename, remove);
+    const archive = button(chat.archived ? 'Вернуть из архива' : 'В архив', () => archiveChat(chat));
+    rename.disabled = remove.disabled = archive.disabled = busy || !!chat.conflict;
+    row.append(element('h2', '', chat.title || 'Новый чат'), rename, archive, remove);
     content.append(row);
+    if (chat.archiveError) content.append(element('p', 'student-message', chat.archiveError));
   }
 }
 
 function sameAttachments(turn, chat) {
-  return turn.body.conversation_id === (chat.id || undefined) && turn.files.length === chat.files.length &&
+  return turn.body.revision === chat.revision && turn.body.conversation_id === (chat.id || undefined) &&
+    turn.files.length === chat.files.length &&
     turn.files.every((file, index) => file.id === chat.files[index].id);
 }
 
@@ -1772,7 +1591,7 @@ function askChat(text, retry = false) {
   const chat = conversations[chatMode];
   const last = chat.turns.at(-1);
   const question = text.trim();
-  if (!question || last?.pending || chat.uploading || last?.error?.status === 410) return;
+  if (!question || chat.conflict || chat.archived || chat.archiving || last?.pending || chat.uploading || last?.error?.status === 410) return;
   if (chat.provider === 'api' && !apiAvailable(chat)) return;
   chat.fileError = '';
   if (!retry) chat.draft = '';
@@ -1786,6 +1605,7 @@ function askChat(text, retry = false) {
     reasoning: chat.detailed };
   if (chatMode === 'chat') {
     body.mode = 'chat';
+    if (chat.id) body.revision = chat.revision;
     body.poll = true;
     body.provider = chat.provider;
     if (chat.provider === 'api') body.api_model = chat.apiModel;
@@ -1808,12 +1628,13 @@ function showAssistant() {
   const { turns, item, course } = chat;
   const last = turns.at(-1);
   const expired = last?.error?.status === 410;
-  const busy = !!(last?.pending || chat.uploading);
+  const busy = !!(last?.pending || chat.uploading || chat.archiving);
   chatHeader(chat, busy, expired);
   const log = element('div', 'chat-log');
   log.setAttribute('role', 'log');
   log.setAttribute('aria-label', 'Разговор');
   content.append(log);
+  if (free && chat.before) olderTurns(chat, log, busy);
   let previousFiles = '';
   for (const turn of turns) {
     const question = renderMathText(element('p', 'chat-question student-text'), turn.body.question);
@@ -1823,6 +1644,9 @@ function showAssistant() {
     log.append(question);
     if (turn.result) {
       const response = assistantAnswer(turn.result);
+      if (free && Number.isFinite(turn.result.elapsed_ms)) {
+        response.append(chatHistory.feedback(turn, chatPath(chat.id)));
+      }
       const choices = turn === last && chat.id && turn.result.choices;
       if (Array.isArray(choices) && choices.length) {
         const actions = element('div', 'student-actions');
@@ -1835,7 +1659,7 @@ function showAssistant() {
       log.append(progress);
       const remote = turn.body.provider === 'api';
       showGenerationProgress(progress, remote ? 'Жду ответ API…' : 'Готовлю ответ локально…', turn.started, !remote);
-    } else if (turn.error) {
+    } else if (turn.error && !chat.conflict) {
       const message = expired && turn === last ? (free ? 'Чат больше недоступен.' :
         'Время разговора истекло. Начни новый разговор с этим вопросом.')
         : chatFailure(turn);
@@ -1857,6 +1681,11 @@ function showAssistant() {
   }
   if (last) log.scrollTop = log.lastElementChild.offsetTop - log.offsetTop;
   if (expired) return;
+  if (chat.conflict) return refreshConflict(chat);
+  if (chat.archived) {
+    content.append(element('p', 'subject', 'Чат в архиве. Верни его, чтобы продолжить переписку.'));
+    return;
+  }
   const form = element('form', 'card student-form chat-form');
   if ((!chat.id || chat.document) && (item || course)) {
     form.append(element('p', 'subject', item ? `${item.subject} · ${item.title}` :
@@ -1918,6 +1747,8 @@ function showAssistant() {
       ['SmartLMS', 'Какие ближайшие дедлайны в SmartLMS?'],
       ['Учебный офис', 'В какие часы принимает учебный офис?'],
       ['Файлы курса', 'Найди материалы по линалу'],
+      ['План на два часа', 'Что можно сделать за два часа?'],
+      ['Влияние на итог', 'Какие задания повлияют на итоговую оценку?'],
     ]) {
       const example = button(label, () => {
         chatMode = 'study';
@@ -2058,7 +1889,9 @@ async function render(focus = false) {
     else if (tab === 'inbox') showInbox(data);
     else if (tab === 'assistant') showAssistant();
     else if (tab === 'tutor') showTutor(data);
-    else showGrades(data);
+    else renderGrades(data, { element, content, button, heading, notice, studio, openTab, chartCard, chartBars,
+      back, moscowTime, input, submit, sourceLink, api, subject, section,
+      select(next, part) { subject = next; section = part; render(true); } });
     if (focus && !content.contains(document.activeElement)) {
       content.querySelector('h1')?.focus({ preventScroll: true });
       window.scrollTo(0, 0);

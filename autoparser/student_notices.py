@@ -35,7 +35,7 @@ def quiet(now, settings):
 def reminders(items, now):
     for item in items:
         deadline = item['deadline']
-        if not deadline or item['completed_at']:
+        if not deadline or item['completed_at'] or item.get('missing_since') or item.get('deadline_conflict') or item.get('duplicate_conflict'):
             continue
         if len(deadline) == 10:
             # A day-only deadline is never displayed as a deadline at midnight.
@@ -92,9 +92,25 @@ def delivery_status(database, entry, now=None):
 
 
 def digest_body(items):
-    ordered = sorted(items, key=lambda item: item['bucket'] not in ('today', 'overdue'))
-    open_items = [item for item in ordered if item['bucket'] in ('today', 'overdue', 'upcoming')][:5]
-    if not open_items:
+    groups = {key: [] for key in ('today', 'overdue', 'upcoming')}
+    for item in items:
+        if item['bucket'] in groups:
+            groups[item['bucket']].append(item)
+    today, debts, later = groups.values()
+    debts.reverse()
+    # Reserve room for the next deadline even when the backlog is large.
+    debt_count = min(len(debts), max(0, 5 - len(today) - bool(later)))
+    chosen = today[:5] + debts[:debt_count] + later[:max(0, 5 - len(today) - debt_count)]
+    if not chosen:
         return ''
-    lines = [f"• {item['title']} · {item['deadline_label']}" for item in open_items]
-    return '\n'.join(['Учебная сводка', *lines])
+    labels = {'today': 'Сегодня', 'overdue': 'Долг', 'upcoming': 'Далее'}
+    lines = ['Учебная сводка']
+    for item in chosen:
+        verify = any(item.get(k) for k in ('missing_since', 'deadline_conflict', 'duplicate_conflict', 'update_failed'))
+        lines.append(f"• {labels[item['bucket']]} · {item['title'][:140]} · {item['deadline_label']}"
+                     + (' · сверь с источником' if verify else ''))
+    for key, rows in groups.items():
+        extra = len(rows) - sum(item['bucket'] == key for item in chosen)
+        if extra:
+            lines.append(f'{labels[key]} · ещё {extra}')
+    return '\n'.join(lines)

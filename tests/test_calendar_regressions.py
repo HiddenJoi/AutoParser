@@ -275,12 +275,18 @@ class CalendarRegressions(AcademicFixture):
         version = self.week()['plan_version']
         other = self.week(OTHER)['plan_version']
         _set_preferences(self.db.connection, OWNER, dict(start='08:30', end='18:00', commute=45, limit=120))
-        proposal = dict(week_start=FIRST, plan_version=version, save=[event(1, item_id='work')])
+        # At 10:30 the default 10:00 event is already underway. Use a future
+        # block so only the preference revision can invalidate the preview.
+        slot = event(1, item_id='work', start='2026-12-31T11:00+03:00', end='2026-12-31T12:00+03:00')
+        proposal = dict(week_start=FIRST, plan_version=version, save=[slot])
         with self.assertRaises(web.HTTPConflict):
             _save_events(self.db, OWNER, proposal)
         self.assertEqual(self.week()['events'], [])
         self.assertEqual(self.week(OTHER)['plan_version'], other)
         proposal['plan_version'] = self.week()['plan_version']
+        with self.assertRaises(web.HTTPConflict):
+            _save_events(self.db, OWNER, proposal | dict(save=[event(1, item_id='work')]))
+        self.assertEqual(self.week()['events'], [])
         _save_events(self.db, OWNER, proposal)
         _save_events(self.db, OWNER, proposal)
         self.assertEqual(len(self.week()['events']), 1)

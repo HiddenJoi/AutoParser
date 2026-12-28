@@ -88,7 +88,7 @@ export function scheduleDemo({ items, courses = {}, day, today, group, state = {
   function week(first) {
     const last = new Date(Date.parse(first) + 6 * 86400000).toISOString().slice(0, 10);
     const visible = value => first <= value && value <= last;
-    const allocated = {};
+    const allocated = {}, usable = {}, past = {}, misplaced = [];
     const weekly = [];
     const reservations = [];
     const now = Math.floor(Date.now() / 60000) * 60000;
@@ -97,10 +97,16 @@ export function scheduleDemo({ items, courses = {}, day, today, group, state = {
       const minutes = (Date.parse(row.end) - Date.parse(row.start)) / 60000;
       if (row.item_id && !task) continue;
       if (task && Date.parse(row.end) > now) {
-        const remaining = (Date.parse(row.end) - Math.max(now, Date.parse(row.start))) / 60000;
+        const cursor = Math.max(now, Date.parse(row.start));
+        const remaining = (Date.parse(row.end) - cursor) / 60000;
+        const deadline = task.deadline ? Date.parse(task.deadline.length === 10 ?
+          task.deadline + 'T00:00+03:00' : task.deadline) : Infinity;
+        const credited = Math.max(0, Math.floor((Math.min(deadline, Date.parse(row.end)) - cursor) / 60000));
+        usable[task.id] = (usable[task.id] || 0) + credited;
+        if (!task.completed_at && remaining > credited) misplaced.push({ ...row, minutes, unusable_minutes: remaining - credited });
         allocated[task.id] = (allocated[task.id] || 0) + remaining;
         reservations.push(row.id);
-      }
+      } else if (task) past[task.id] = (past[task.id] || 0) + minutes;
       if (visible(row.start.slice(0, 10))) weekly.push({ ...row, minutes,
         title: task?.title || row.title, subject: task?.subject || '' });
     }
@@ -111,8 +117,15 @@ export function scheduleDemo({ items, courses = {}, day, today, group, state = {
       revision++;
       lastSnapshot = snapshot;
     }
+    for (const task of tasks) {
+      const target = task.duration || task.estimate?.minutes;
+      task.remaining_minutes = task.completed_at ? 0 : target ?
+        Math.max(0, target - task.focused_minutes - (usable[task.id] || 0)) : null;
+      task.missed_minutes = Math.min(task.remaining_minutes || 0, Math.max(0, (past[task.id] || 0) - task.focused_minutes));
+      task.overrun_minutes = target ? Math.max(0, task.focused_minutes - target) : 0;
+    }
     return {
-      group, prefs, allocated, events: weekly, items: tasks, exams, plan_version: first + '-' + revision,
+      group, prefs, allocated, usable, misplaced, events: weekly, items: tasks, exams, plan_version: first + '-' + revision,
       timetable: { start: day(-7), end: day(28), checked, stale: false,
         lessons: calendar.filter(row => visible(row.date)) },
     };
@@ -127,7 +140,8 @@ export function scheduleDemo({ items, courses = {}, day, today, group, state = {
     if (path === '/api/schedule/events') {
       const planned = body.plan_version !== undefined;
       if (planned && (!body.week_start || body.remove?.length)) conflict();
-      const stale = planned && body.plan_version !== week(body.week_start).plan_version;
+      const snapshot = planned && week(body.week_start);
+      const stale = planned && body.plan_version !== snapshot.plan_version;
       const updated = new Map(events.map(row => [row.id, row]));
       for (const row of body.remove || []) {
         if (updated.has(row.id) && updated.get(row.id).version !== row.version) conflict();
@@ -139,7 +153,11 @@ export function scheduleDemo({ items, courses = {}, day, today, group, state = {
         const previous = updated.get(row.id);
         if (previous?.version === row.version + 1 && previous.start === row.start && previous.end === row.end &&
             previous.item_id === row.item_id && (task || previous.title === row.title)) continue;
-        if (stale || (planned && (row.version || !task)) || row.version !== (previous?.version || 0)) conflict();
+        const move = planned && row.move === true && snapshot.misplaced.some(old =>
+          old.id === row.id && old.item_id === row.item_id && Date.parse(old.start) >= Date.now() &&
+          old.minutes === (Date.parse(row.end) - Date.parse(row.start)) / 60000);
+        if (planned && Date.parse(row.start) < Math.floor(Date.now() / 60000) * 60000) conflict();
+        if (stale || (planned && ((row.version && !move) || !task)) || row.version !== (previous?.version || 0)) conflict();
         updated.set(row.id, { ...row, title: task?.title || row.title, version: row.version + 1 });
       }
       events.splice(0, events.length, ...updated.values());

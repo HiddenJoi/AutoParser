@@ -29,6 +29,14 @@ async def run():
             if not ai:
                 raise RuntimeError('Configure local Qwen for the live chat test')
         db.set_group(OWNER, '262-1')
+        if '--agenda' in sys.argv:
+            from datetime import timedelta
+            from autoparser.model import Assignment
+            day = (now_moscow().date() + timedelta(days=1)).isoformat()
+            title = 'Лабораторная № 3'
+            db.save_assignments('wiki:cpp', [Assignment('cpp', 'lab3', '262', title, day, 'https://example.test/3')])
+            db.study.save_lms(OWNER, 'fixture', dict(events=[
+                dict(id=134, subject='C++', title=title, time=day, due=True, url='https://example.test/lms')]))
         with db.connection:
             db.academic.apply(OWNER, 'limits', dict(title='Предел последовательности',
                 subject='Calculus 1', deadline=now_moscow().date().isoformat(),

@@ -12,7 +12,8 @@ async function exercise(browser, width) {
   const page = await browser.newPage({ viewport: { width, height: 812 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(10000);
   const errors = [], sent = [], turns = [], files = [];
-  const saved = { id: crypto.randomUUID(), title: 'Разбор поиска', updated_at: new Date().toISOString() };
+  const saved = { id: crypto.randomUUID(), revision: 0, archived: false,
+    title: 'Разбор поиска', updated_at: new Date().toISOString() };
   let enabled = true, lookupFailed = false, release, pending;
   const hold = new Promise(resolve => { release = resolve; });
   page.on('pageerror', error => errors.push(error.message));
@@ -36,23 +37,43 @@ async function exercise(browser, width) {
         : { enabled, models: [], model: null, host: null },
     });
     if (p === '/api/chats/' + saved.id + '/files') {
+      assert.equal(searchParams.get('revision'), String(saved.revision));
       files.push({ id: crypto.randomUUID(), filename: searchParams.get('filename'), size: request.postDataBuffer().length });
-      return reply(files.at(-1));
+      return reply({ ...files.at(-1), revision: ++saved.revision });
     }
+    if (p === '/api/chats/' + saved.id + '/archive') {
+      const body = request.postDataJSON();
+      assert.equal(body.revision, saved.revision);
+      saved.archived = body.archived;
+      return reply({ archived: saved.archived, revision: ++saved.revision });
+    }
+    if (p.startsWith('/api/chats/' + saved.id + '/ratings/')) {
+      const turn = turns.find(t => t.body.request_id === p.split('/').at(-1));
+      turn.rating = request.postDataJSON().rating;
+      return reply({ rating: turn.rating });
+    }
+    if (p === '/api/chats/metrics') return reply({ models: [{ model: models[1], replies: 1, rated: 1,
+      helpful: 1, avg_ms: 234, estimated_usd: 0.000332, unpriced: 0 }] });
     if (p === '/api/chats') return reply({
-      chats: [{ ...saved, turn_count: turns.length, file_count: files.length }], ai_enabled: true,
+      chats: (saved.archived === (searchParams.get('archived') === '1') &&
+        saved.title.includes(searchParams.get('q') || ''))
+        ? [{ ...saved, turn_count: turns.length, file_count: files.length }] : [], ai_enabled: true,
     });
-    if (p === '/api/chats/' + saved.id) return reply({ ...saved, files, turns });
+    if (p === '/api/chats/' + saved.id) return reply({ ...saved, files,
+      turns: searchParams.has('before') ? turns.slice(0, -2) : turns.slice(-2),
+      before: searchParams.has('before') || turns.length <= 2 ? null : turns.length - 2 });
     if (p === '/api/assistant') {
       const body = request.postDataJSON();
       sent.push(body);
       if (body.mode !== 'chat') return reply({ answer: 'Из учебных данных' });
+      if (body.conversation_id && body.revision !== saved.revision) return reply({ error: 'Чат изменился' }, 409);
       if (body.question === 'Объясни пример' && !pending) {
         pending = body.request_id;
         return reply({ status: 'pending', request_id: pending }, 202);
       }
       if (body.question === 'Другой метод' && body.provider === 'api') return reply({ error: 'Сбой API' }, 503);
       const result = { provider: body.provider, model: body.api_model || localModel, model_calls: 1,
+        revision: ++saved.revision, elapsed_ms: 234,
         estimated_cost_usd: body.provider === 'api' ? 0.000332 : undefined,
         answer: 'Разбор ' + body.question, conversation_id: saved.id, title: saved.title };
       turns.push({ body, result, files: [...files] });
@@ -128,6 +149,7 @@ async function exercise(browser, width) {
     assert.equal(sent[2].provider, 'api');
     assert.equal(sent[2].api_model, models[1]);
     assert.equal(sent[2].conversation_id, saved.id);
+    assert.equal(sent[2].revision, 2);
     assert.equal(sent[2].request_id, pending);
     await retry.click();
     await label.filter({ hasText: 'API · GPT-5.6 Luna' }).waitFor();
@@ -164,6 +186,37 @@ async function exercise(browser, width) {
     await label.filter({ hasText: 'API · GPT-5.6 Luna' }).waitFor();
     await checkLocal();
     assert.equal(await page.locator('.chat-attachment').count(), 1);
+    await button('Предыдущие сообщения').click();
+    await page.getByText('Разбор Двоичный поиск', { exact: true }).waitFor();
+    await button('Полезно').last().click();
+    await page.locator('.chat-rating button[aria-pressed=true]').waitFor();
+    assert.equal(turns.at(-1).rating, 1);
+    await button('В архив').click();
+    await button('Вернуть из архива').waitFor();
+    assert.equal(await question.count(), 0);
+    await button('Мои чаты').click();
+    await page.getByText(/Пока нет чатов/).waitFor();
+    await button('По моделям').click();
+    await page.locator('.chat-metric').filter({ hasText: /0,000332/ }).waitFor();
+    await noOverflow();
+    await button('Архив').click();
+    const search = page.getByLabel('Поиск по чатам');
+    await search.fill('Другой чат');
+    await page.getByText('Ничего не найдено.').waitFor();
+    await search.fill('поиска');
+    await button(saved.title).click();
+    await button('Вернуть из архива').click();
+    await api.click();
+    files.push({ filename: 'Из другой вкладки.txt', id: crypto.randomUUID(), size: 12 });
+    ++saved.revision;
+    await question.fill('Проверь данные');
+    await send.click();
+    await button('Обновить чат').click();
+    await page.locator('.chat-attachment').filter({ hasText: 'Из другой вкладки.txt' }).waitFor();
+    assert.equal(await question.inputValue(), 'Проверь данные');
+    assert.equal(sent.length, 8);
+    assert.equal(sent[7].revision, saved.revision - 1);
+    await checkLocal();
     lookupFailed = true;
     await page.reload();
     await button('Спросить').click();
@@ -176,7 +229,7 @@ async function exercise(browser, width) {
     await page.getByText(/API не настроен на сервере/).waitFor();
     assert.ok(await api.isDisabled());
     await checkLocal();
-    assert.equal(sent.length, 7);
+    assert.equal(sent.length, 8);
     assert.deepEqual(errors, []);
   } finally {
     release();

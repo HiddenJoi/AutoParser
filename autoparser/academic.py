@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 
 from .catalog import CATALOG
+from .item_links import combine
 from .model import SourceError, deadline_label, now_moscow, stamp, upcoming
 
 
@@ -64,6 +65,12 @@ def version(item):
                                    ('source', 'title', 'subject', 'deadline', 'url', 'requirements', 'duration')))
 
 
+def same_value(key, left, right):
+    if key == 'deadline' and left and right and len(left) > 10 and len(right) > 10:
+        return datetime.fromisoformat(left) == datetime.fromisoformat(right)
+    return left == right
+
+
 def deadline_bucket(deadline, completed_at, now):
     if completed_at:
         return 'done'
@@ -79,7 +86,7 @@ class AcademicState:
         self.database = database
         self.connection = database.connection
 
-    def items(self, user_id):
+    def items(self, user_id, *, separate=False):
         user = self.database.user(user_id)
         audience = user['audience'] if user else None
         progress = {row['item_id']: row['completed_at'] for row in self.connection.execute(
@@ -91,10 +98,14 @@ class AcademicState:
                 items.append(self.describe(row, identity, row['audience'], CATALOG[row['course']][0],
                                            self.database.source_status(row['source']), progress))
                 items[-1]['course'] = row['course']
+        missing = {r['key']: r['since'] for r in self.connection.execute(
+            'SELECT * FROM missing_lms WHERE user_id=?', (user_id,))}
         for row in self.database.personal_rows(user_id):
             identity = item_id(user_id, 'personal', row['source'], row['key'])
             items.append(self.describe(row, identity, 'personal', row['label'],
                                        self.database.source_status(row['source'], user_id), progress))
+            if row['source'] == 'hse:smartlms' and row['key'] in missing:
+                items[-1]['missing_since'] = missing[row['key']]
         for item in items:
             item['source_deadline'] = item['deadline']
             item['base_version'] = version(item)
@@ -111,8 +122,8 @@ class AcademicState:
                 if item is None:
                     continue
                 bases = json.loads(row['field_bases'])
-                conflicts = [key for key in fields if key != 'duration' and
-                             (item.get(key) != bases[key] if key in bases else row['source_version'] != version(item))]
+                conflicts = [key for key in fields if key != 'duration' and not same_value(key, fields[key], item.get(key)) and
+                             (not same_value(key, item.get(key), bases[key]) if key in bases else row['source_version'] != version(item))]
                 item['deadline_conflict'] = 'deadline' in conflicts
                 item['source_conflict'] = bool(conflicts)
                 item['override_version'] = item_id(0, 'override', fields, bases)
@@ -123,6 +134,8 @@ class AcademicState:
         for item in items:
             item['version'] = (item_id(0, 'card', item['base_version'], version(item), item.get('override_version'))
                                if 'base_version' in item else version(item))
+        if not separate:
+            items = combine(self.connection, user_id, items)
         return sorted(items, key=lambda item: (item['deadline'] is None, item['deadline'] or '', item['title']))
 
     @staticmethod
@@ -153,6 +166,19 @@ class AcademicState:
 
     def record(self, user_id, scope, source, identity, title, field, previous, current, url=None, evidence=None, *, course=None):
         if previous != current:
+            if identity and field == 'deadline' and not evidence:
+                # A confirmed personal date becomes the new base. A later rollback
+                # by the source must surface as a new disagreement.
+                entry = self.connection.execute('SELECT fields, field_bases FROM academic_entries '
+                                                'WHERE user_id=? AND item_id=? AND scope!=?',
+                                                (user_id, identity, 'manual')).fetchone()
+                if entry:
+                    fields = json.loads(entry['fields'])
+                    if 'deadline' in fields and same_value('deadline', fields['deadline'], current):
+                        bases = json.loads(entry['field_bases'])
+                        bases['deadline'] = current
+                        self.connection.execute('UPDATE academic_entries SET field_bases=? WHERE user_id=? AND item_id=?',
+                                                (json.dumps(bases), user_id, identity))
             self.connection.execute('''
                 INSERT INTO academic_changes(user_id, scope, source, item_id, title, field,
                                              previous, current, url, observed_at, evidence, course)

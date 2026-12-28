@@ -27,10 +27,10 @@ export function learningDemo({ items, courses, day, today, state }) {
     ['topic-stack', 'Операции со стеком', 'Объясни, чем стек отличается от очереди.'],
   ].map(([topic_id, title, prompt], index) => ({
     id: 'ticket-' + index, exam_id: 'exam-' + find(topics, topic_id).course,
-    title, prompt, topic_id, version: 1, reference: '',
+    title, prompt, topic_id, version: 1, reference: '', skill: index === 3 ? 'problem' : 'theory',
   }));
   const card = ticket => ({
-    ticket_id: ticket.id, title: ticket.title, prompt: ticket.prompt, reference: ticket.reference,
+    ticket_id: ticket.id, title: ticket.title, skill: ticket.skill, prompt: ticket.prompt, reference: ticket.reference,
     answer: '', revision: 0, mistake: null, result: null,
   });
   const rounds = state.rounds = [];
@@ -38,8 +38,9 @@ export function learningDemo({ items, courses, day, today, state }) {
     const ticket = tickets[index];
     const tried_at = day(-1) + 'T17:00+03:00';
     const score = { tried_at, result, mistake, review_on: today, streak: result === 'ready' ? 1 : 0 };
-    Object.assign(ticket, score);
-    rounds.push({ id: next(), mode: 'ticket', started_at: day(-1) + 'T16:50+03:00', sealed_at: tried_at,
+    const id = next();
+    Object.assign(ticket, score, { round_id: id });
+    rounds.push({ id, mode: 'ticket', started_at: day(-1) + 'T16:50+03:00', sealed_at: tried_at,
       completed_at: tried_at, exam_id: ticket.exam_id, answers: [{ ...card(ticket), ...score }] });
   }
   const links = state.learningLinks = [
@@ -49,6 +50,7 @@ export function learningDemo({ items, courses, day, today, state }) {
   const resources = () => ['item', 'note', 'material', 'document'].flatMap(kind =>
     (kind === 'item' ? items : state[kind + 's'] || []).map(row => ({
       kind, id: row.id, course: courseOf(row), title: row.title, pages: row.pages, done: !!row.completed_at,
+      available_at: row.checked || row.created_at,
     })));
   for (const row of resources()) {
     if (row.kind === 'note') continue;
@@ -126,7 +128,8 @@ export function learningDemo({ items, courses, day, today, state }) {
       const exam = find(allExams(), exam_id);
       if (open(exam_id)) fail('Сначала закончи текущую тренировку.');
       if (topic_id && find(topics, topic_id).course !== exam.course) fail('Выбери тему этого предмета.');
-      Object.assign(row, { exam_id, topic_id, prompt, reference });
+      for (const key of ['result', 'mistake', 'tried_at', 'review_on', 'round_id', 'streak']) delete row[key];
+      Object.assign(row, { exam_id, topic_id, prompt, reference, skill: body.skill || row.skill || 'general' });
     }
     Object.assign(row, { title, version: row.version + 1 });
     if (!body.id) table.push(row);
@@ -213,7 +216,7 @@ export function learningDemo({ items, courses, day, today, state }) {
     const review_on = day([1, 1, 3, 7, 14, 30][Math.min(5, streak)]);
     const score = { result, mistake, streak, review_on, tried_at: date() };
     Object.assign(answer, score);
-    Object.assign(ticket, score);
+    Object.assign(ticket, score, { round_id: round.id });
     if (ticket.topic_id) {
       const topic = find(topics, ticket.topic_id);
       topic.mastery = result;
